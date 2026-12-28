@@ -6,7 +6,7 @@
 
 ## Context
 
-Hardening waves 2 and 3 add new configuration. A production deploy is started by hand from the private deploy repository (since 2026-12-02, #584), and the values must exist before the operator flips the strict switches. #524, #525 and #530 are live since v0.77.1 (2026-12-02) without these values; #531 (PR #577) is not merged yet. None of these changes takes production down when the value is missing; each one degrades to a WARN or a disabled endpoint:
+Hardening waves 2 and 3 add new configuration. A production deploy is started by hand from the private deploy repository (since 2026-12-02, #584), and the values must exist before the operator flips the strict switches. #524, #525 and #530 are live since v0.77.1 (2026-12-02) without these values; #531 (PR #577, follow-up #592) is merged but not deployed yet. None of these changes takes production down when the value is missing; each one degrades to a WARN or a disabled endpoint:
 
 | Variable | Issue | Kind | Behaviour when unset |
 |---|---|---|---|
