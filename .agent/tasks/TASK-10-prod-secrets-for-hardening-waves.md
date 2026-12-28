@@ -2,11 +2,11 @@
 
 **Created:** 2026-10-26
 **Status:** 📋 Issue #568, assigned to Nelya (human ops task, no `pilot` label)
-**Last Updated:** 2026-10-26
+**Last Updated:** 2026-12-28
 
 ## Context
 
-Hardening waves 2 and 3 add new configuration. Every release deploys to production automatically after the `aws-quantflow` approval, so the values must exist before the operator flips the strict switches. None of these changes takes production down when the value is missing; each one degrades to a WARN or a disabled endpoint:
+Hardening waves 2 and 3 add new configuration. A production deploy is started by hand from the private deploy repository (since 2026-12-02, #584), and the values must exist before the operator flips the strict switches. None of these changes takes production down when the value is missing; each one degrades to a WARN or a disabled endpoint:
 
 | Variable | Issue | Kind | Behaviour when unset |
 |---|---|---|---|
@@ -21,7 +21,7 @@ Hardening waves 2 and 3 add new configuration. Every release deploys to producti
 Where production configuration lives:
 
 - Secrets are SSM Parameter Store SecureString parameters under `/quantflow/auth/<NAME>` (same as the existing `SYSTEM_SECRETS`, `PASSWORD_PEPPER`, `JWT_PRIVATE_KEY`).
-- The ECS task definitions come from the CloudFormation template that the deploy workflow downloads from `$TEMPLATE_BASE/auth-service.yml` (`.github/workflows/deploy-quantflow-aws.yml`). The template is not in this repo. It registers two task definitions, `TaskDefinition` and `MigrationTaskDefinition`; both carry the same `Environment` and `Secrets` lists.
+- The ECS task definitions come from the CloudFormation template that the deploy workflow downloads from `$TEMPLATE_BASE/auth-service.yml` (now in the private deploy repository). The template is not in this repo. It registers two task definitions, `TaskDefinition` and `MigrationTaskDefinition`; both carry the same `Environment` and `Secrets` lists.
 - The admin API port 4001 is deliberately not mapped in production. gRPC port 4002 is served through the internal NLB.
 
 ## Implementation Plan
@@ -31,7 +31,7 @@ Where production configuration lives:
 3. **Before #524 deploys:** create `/quantflow/auth/ADMIN_API_TOKENS` (`openssl rand -hex 32`). Add it to `Secrets` in both task definitions. Hand the token to the login UI owner only when :4001 gets a caller.
 4. **Before #525 deploys:** create `/quantflow/auth/GRPC_CLIENT_TOKENS` with one token per gRPC caller. Add it to `Secrets`. Add `GRPC_AUTH_MODE=warn` to `Environment`. Give each caller its token. Set `enforce` only after the WARN lines stop.
 5. **Before #530 deploys:** check whether the ElastiCache cluster supports AUTH and in-transit encryption without replacement. Plan the change window if it needs a new cluster. Then create `/quantflow/auth/REDIS_PASSWORD` and set `REDIS_TLS=true`.
-6. **Before #531 deploys:** create `/quantflow/auth/DATA_ENCRYPTION_KEY` (`openssl rand -base64 32`). Back the key up outside SSM: losing it makes encrypted TOTP secrets unreadable.
+6. **After #531 (PR #577) runs on every task, not before:** create `/quantflow/auth/DATA_ENCRYPTION_KEY` (`openssl rand -base64 32`), add it to `Secrets` in both task definitions and deploy again. Older releases cannot read encrypted secrets, so the release that brings #531 must first run without the key. Back the key up outside SSM: losing it makes encrypted TOTP secrets unreadable.
 7. **Last:** after a deploy shows no config WARN lines in `/quantflow/auth-service` logs, set `CONFIG_STRICT=true`.
 
 ## Technical Decisions
@@ -42,7 +42,7 @@ Where production configuration lives:
 
 ## Dependencies
 
-- Steps 3–6 each must finish before the matching release deploys. The deploy waits for the `aws-quantflow` approval, so the operator can hold a release until its secret exists.
+- Steps 3–5 each must finish before the matching release deploys. Step 6 comes after the #531 release runs on every task.
 - Wave 3 (#528–#531) is not labeled for Pilot yet.
 
 ## Verify

@@ -54,13 +54,13 @@
 ## Current Focus
 
 ### Status (2026-12-28)
-**Live at `auth.quantflow.studio`** (AWS ECS, see Deployment). Releases: **v0.77.1** (2026-10-27, deployed 2026-12-02 with migrations `000022` and `000023`), v0.77.0, v0.76.1, v0.76.0. Train daily 16:00 Berlin (15:00Z in winter time, 14:00Z in summer time); manual `v*` cuts are safe. A release does not deploy: deploys are started by hand from the private deploy repository.
+**Live at `auth.quantflow.studio`** (AWS ECS, see Deployment). Releases: **v0.77.1** (2026-10-27, deployed 2026-12-02 with migrations `000022` and `000023`; the last deploy recorded in this repository), v0.77.0, v0.76.1, v0.76.0. Train daily 16:00 Berlin (15:00Z in winter time, 14:00Z in summer time); manual `v*` cuts are safe. A release does not deploy: deploys are started by hand from the private deploy repository.
 
 **Hardening batch 2026-10-26** (security review 004; local-only report `tasks/TASK-02-security-review-004.md`, not committed — public repo):
 - v0.76.0 (PR #523, Navigator): refresh-token lifecycle, client IP from trusted proxies only, email-revert window, MFA disable step-up, login/MFA attempt limits.
 - v0.76.1 (Pilot wave 1 + follow-ups): #544 OIDC scopes/PKCE/userinfo, #545 webhook target restrictions, #546 breached-password check, #547 dependency bumps (Go 1.26), #548 DPoP-bound refresh tokens, #549 deploy-workflow input handling, #550 OIDC refresh only with `offline_access`, #551 login-accept checks + audit.
 - v0.77.0 / v0.77.1: #553 toolchain pin + govulncheck gate + pins + Dependabot; wave 2 #566 admin bearer (#524), #567 gRPC auth off/warn/enforce, default `warn` (#525), #569 email normalization + migration `000022` (#526), #571 audit persistence + migration `000023` (#527); #570 rejects `CHANGE_ME` admin tokens; #572 code-reuse revocation (#542); wave 3 #574 uniform auth responses (#528), #575 session store + revocation (#529), #576 production guardrails + HTTP timeouts (#530); #578 verification email sent in the background.
-- On main after v0.77.1 (next release): #583 Alpine 3.24 runtime, #584 AWS deploy workflow removed, #588 Go 1.26.12 + e2e runs the image read-only as user 1000.
+- Tagged after v0.77.1 (deploy state not recorded here): v0.77.2 (2026-12-02): #583 Alpine 3.24 runtime, #584 AWS deploy workflow removed. v0.77.3 (2026-12-28): #588 Go 1.26.12 + e2e runs the image read-only as user 1000.
 - **Wave 3, last item**: #577 (#531, token digests + TOTP/webhook encryption at rest). Conflicts with main resolved 2026-12-28; held as a draft so that autopilot does not merge it before review. Deploy it **without** `DATA_ENCRYPTION_KEY` first (with `CONFIG_STRICT=false`, or it will not start) and set the key in a second deploy: older tasks cannot read encrypted secrets. Then run `/auth-migrate encrypt-secrets`.
 - #540 (full `dpop.Validator`) is unblocked (#530 merged) and not labeled for Pilot yet.
 - Dependabot: do not merge the golang 1.27 image bump (#585) while `go.mod` pins `toolchain go1.26.12`.
