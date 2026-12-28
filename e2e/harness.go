@@ -49,7 +49,7 @@ const (
 	sutAdminPort  = "4001/tcp"
 	sutGRPCPort   = "4002/tcp"
 
-	// containerKeyPath is where the generated ES256 signing key is mounted
+	// containerKeyPath is where the generated ES256 signing key is written
 	// inside the SUT container.
 	containerKeyPath = "/tmp/e2e-jwt-private.pem"
 
@@ -299,6 +299,8 @@ func runMigrations(ctx context.Context, repoRoot, networkName, databaseURL strin
 	req.Cmd = []string{"up"}
 	req.Env = map[string]string{"DATABASE_URL": databaseURL}
 	req.Networks = []string{networkName}
+	req.ConfigModifier = runAsImageUser
+	req.HostConfigModifier = readOnlyRootfs
 	req.WaitingFor = wait.ForExit().WithExitTimeout(migrationExitTimeout)
 
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
@@ -320,6 +322,20 @@ func runMigrations(ctx context.Context, repoRoot, networkName, databaseURL strin
 		return fmt.Errorf("migration container exited %d, logs:\n%s", state.ExitCode, containerLogs(ctx, c))
 	}
 	return nil
+}
+
+// runAsImageUser states the user of the image, as the production task
+// definitions do.
+func runAsImageUser(c *dockercontainer.Config) {
+	c.User = "1000"
+}
+
+// readOnlyRootfs gives a container the filesystem of the production task
+// definitions: nothing is writable except a small /tmp. Change both places
+// together (aws.yml in qf-studio/auth-service-deploy).
+func readOnlyRootfs(hc *dockercontainer.HostConfig) {
+	hc.ReadonlyRootfs = true
+	hc.Tmpfs = map[string]string{"/tmp": "rw,noexec,nosuid,size=16m,mode=1777"}
 }
 
 // baseSUTEnv returns the full environment every SUT container needs to boot
@@ -372,7 +388,7 @@ func mergeEnv(base, overrides map[string]string) map[string]string {
 	return merged
 }
 
-// startSUT builds/pulls the SUT image, mounts the generated ES256 key, and
+// startSUT builds/pulls the SUT image, passes the generated ES256 key, and
 // starts the server container on networkName. hibpPort/emailPort are the
 // host ports the HIBPMock/EmailSinkMock fakes are listening on; the SUT
 // reaches them via testcontainers host-port access
@@ -389,27 +405,33 @@ func startSUT(ctx context.Context, repoRoot, networkName, hostKeyPath string, hi
 }
 
 // runSUTContainer starts a SUT container on networkName using env as its
-// full environment, mounting the ES256 key at hostKeyPath and pinning the
+// full environment, plus the ES256 key at hostKeyPath, and pinning the
 // public port's host-side mapping to publicHostPort. hostAccessPorts are
 // the host ports (HIBP/email mocks) the SUT reaches via
 // testcontainers.HostInternal. It does not wait for application readiness
 // (see waitForReadiness); it only waits for the public port to start
 // listening so the caller can begin polling.
+//
+// The container starts as in production: a read-only root filesystem, and a
+// shell wrapper that writes the key from JWT_PRIVATE_KEY to /tmp (a file can
+// not be copied into a read-only container).
 func runSUTContainer(ctx context.Context, repoRoot, networkName, hostKeyPath, publicHostPort string, env map[string]string, hostAccessPorts []int) (testcontainers.Container, error) {
+	key, err := os.ReadFile(hostKeyPath) //nolint:gosec // a test key that the suite generated
+	if err != nil {
+		return nil, fmt.Errorf("read signing key: %w", err)
+	}
+
 	req := imageRequest(repoRoot)
+	req.Entrypoint = []string{"/bin/sh", "-c", `printf '%s' "$JWT_PRIVATE_KEY" > ` + containerKeyPath + ` && exec "$@"`, "sh"}
+	req.Cmd = []string{"/auth-service"}
+	req.ConfigModifier = runAsImageUser
 	req.ExposedPorts = []string{sutPublicPort, sutAdminPort, sutGRPCPort}
 	req.Networks = []string{networkName}
 	req.NetworkAliases = map[string][]string{networkName: {"auth-service"}}
 	req.HostAccessPorts = hostAccessPorts
-	req.Files = []testcontainers.ContainerFile{
-		{
-			HostFilePath:      hostKeyPath,
-			ContainerFilePath: containerKeyPath,
-			FileMode:          0o644,
-		},
-	}
-	req.Env = env
+	req.Env = mergeEnv(env, map[string]string{"JWT_PRIVATE_KEY": string(key)})
 	req.HostConfigModifier = func(hc *dockercontainer.HostConfig) {
+		readOnlyRootfs(hc)
 		hc.PortBindings = dockernetwork.PortMap{
 			dockernetwork.MustParsePort(sutPublicPort): []dockernetwork.PortBinding{
 				{HostPort: publicHostPort},
