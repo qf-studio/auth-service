@@ -54,17 +54,17 @@
 ## Current Focus
 
 ### Status (2026-12-28)
-**Live at `auth.quantflow.studio`** (AWS ECS, see Deployment). Releases: **v0.77.1** (2026-10-27, deployed 2026-12-02 with migrations `000022` and `000023`; the last deploy recorded in this repository), v0.77.0, v0.76.1, v0.76.0. Train daily 16:00 Berlin (15:00Z in winter time, 14:00Z in summer time); manual `v*` cuts are safe. A release does not deploy: deploys are started by hand from the private deploy repository.
+**Live at `auth.quantflow.studio`** (AWS ECS, see Deployment). In production: **v0.77.2** (deployed 2026-12-02, ECS task def :18, 2/2; schema head `000023`). v0.77.3 is planned for 2026-12-28 after 20:00 CET. Earlier: v0.77.1 (2026-10-27, deployed 2026-12-02 with migrations `000022` and `000023`), v0.77.0 (never deployed), v0.76.1, v0.76.0. Train daily 16:00 Berlin (15:00Z in winter time, 14:00Z in summer time); manual `v*` cuts are safe. A release does not deploy: deploys are started by hand from the private deploy repository.
 
 **Hardening batch 2026-10-26** (security review 004; local-only report `tasks/TASK-02-security-review-004.md`, not committed — public repo):
 - v0.76.0 (PR #523, Navigator): refresh-token lifecycle, client IP from trusted proxies only, email-revert window, MFA disable step-up, login/MFA attempt limits.
 - v0.76.1 (Pilot wave 1 + follow-ups): #544 OIDC scopes/PKCE/userinfo, #545 webhook target restrictions, #546 breached-password check, #547 dependency bumps (Go 1.26), #548 DPoP-bound refresh tokens, #549 deploy-workflow input handling, #550 OIDC refresh only with `offline_access`, #551 login-accept checks + audit.
 - v0.77.0 / v0.77.1: #553 toolchain pin + govulncheck gate + pins + Dependabot; wave 2 #566 admin bearer (#524), #567 gRPC auth off/warn/enforce, default `warn` (#525), #569 email normalization + migration `000022` (#526), #571 audit persistence + migration `000023` (#527); #570 rejects `CHANGE_ME` admin tokens; #572 code-reuse revocation (#542); wave 3 #574 uniform auth responses (#528), #575 session store + revocation (#529), #576 production guardrails + HTTP timeouts (#530); #578 verification email sent in the background.
-- Tagged after v0.77.1 (deploy state not recorded here): v0.77.2 (2026-12-02): #583 Alpine 3.24 runtime, #584 AWS deploy workflow removed. v0.77.3 (2026-12-28): #588 Go 1.26.12 + e2e runs the image read-only as user 1000.
-- **Wave 3, last item**: #577 (#531, token digests + TOTP/webhook encryption at rest). Conflicts with main resolved 2026-12-28; held as a draft so that autopilot does not merge it before review. Deploy it **without** `DATA_ENCRYPTION_KEY` first (with `CONFIG_STRICT=false`, or it will not start) and set the key in a second deploy: older tasks cannot read encrypted secrets. Then run `/auth-migrate encrypt-secrets`.
+- v0.77.2 (2026-12-02, live): #583 Alpine 3.24 runtime, #584 AWS deploy workflow removed. v0.77.3 (2026-12-28): #588 Go 1.26.12 + `golang.org/x/net` v0.64.0 + e2e runs the image read-only as user 1000; goes live together with the read-only task definitions (auth-service-deploy#3).
+- **Wave 3, last item**: #577 (#531, token digests + TOTP/webhook encryption at rest). Conflicts with main resolved 2026-12-28; held as a draft so that autopilot does not merge it before review. Deploy it **without** `DATA_ENCRYPTION_KEY` first (with `CONFIG_STRICT=false`, or it will not start) and set the key in a second deploy: older tasks cannot read encrypted secrets. Decision 2026-12-28 (Aleks): the key deploy is a normal rolling deploy at a quiet hour, not an outage; some MFA logins can fail until the last old task stops. Then run `/auth-migrate encrypt-secrets`. The deploy workflow migrates **after** the rollout, so a data migration must accept rows that the new release has already written.
 - #540 (full `dpop.Validator`) is unblocked (#530 merged) and not labeled for Pilot yet.
 - Dependabot: do not merge the golang 1.27 image bump (#585) while `go.mod` pins `toolchain go1.26.12`.
-- Ops (TASK-10, #568, Nelya): `ADMIN_API_TOKENS` (else `/admin/*` 503), `GRPC_CLIENT_TOKENS` then `GRPC_AUTH_MODE=enforce`, `REDIS_PASSWORD` + `REDIS_TLS`, `DATA_ENCRYPTION_KEY`, then `CONFIG_STRICT=true`. Blocker: the stack template in S3 is KMS-encrypted.
+- Ops (TASK-10, #568, Nelya): `ADMIN_API_TOKENS` (else `/admin/*` 503), `GRPC_CLIENT_TOKENS` then `GRPC_AUTH_MODE=enforce`, `REDIS_PASSWORD` + `REDIS_TLS`, `DATA_ENCRYPTION_KEY`, then `CONFIG_STRICT=true`. The template is `aws.yml` in the private deploy repository; a change there needs one approval from the other person.
 - Breaking for clients since v0.76.0: `POST /auth/mfa/disable` needs `{password, code}`; login 429 after repeated failures; email change inside the revert window → 409; OIDC code flow needs PKCE for all clients and `offline_access` for a refresh token; `go` minimum for `pkg/authclient` consumers is now 1.26.
 
 **Open issues (non-hardening)**:
@@ -180,5 +180,5 @@ auth-service/
 
 ---
 
-**Last Updated**: 2026-12-28 (v0.77.1 live; wave 3 down to #577)
+**Last Updated**: 2026-12-28 (v0.77.2 live; wave 3 down to #577)
 **Powered By**: Navigator 8.4.11
