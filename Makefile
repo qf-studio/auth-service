@@ -1,4 +1,4 @@
-.PHONY: build run test test-cover bench bench-cpu bench-mem load-test lint lint-fix fmt clean migrate-up migrate-down docker-up docker-down proto-generate proto-lint
+.PHONY: build run test test-all test-cover bench bench-cpu bench-mem load-test lint lint-fix fmt clean migrate-up migrate-down docker-up docker-down proto-generate proto-lint
 
 # Build
 build:
@@ -9,7 +9,13 @@ run:
 	go run cmd/server/main.go
 
 # Test
+# `test` needs no Docker: Pilot runs it as a quality gate on a host without
+# access to a Docker daemon. The container suites (e2e/, internal/oidc) run in
+# CI (.github/workflows/test.yml) and with `make test-all`.
 test:
+	go test -race -short ./...
+
+test-all:
 	go test -race ./...
 
 test-cover:
