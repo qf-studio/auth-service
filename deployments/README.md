@@ -142,6 +142,7 @@ All secrets are stored in `.env.<environment>` files on the host:
 | `REDIS_PASSWORD` | Cache password | Manual — use a strong random password |
 | `PASSWORD_PEPPER` | Argon2id HMAC pepper | `./scripts/generate-secret.sh --name PASSWORD_PEPPER` |
 | `SYSTEM_SECRETS` | Client credential secrets (comma-separated, newest first) | `./scripts/generate-secret.sh --name SYSTEM_SECRETS` |
+| `DATA_ENCRYPTION_KEY` | AES-256 key (32 bytes, base64) sealing TOTP and webhook secrets at rest; optional, see [Data-at-rest encryption](#data-at-rest-encryption) | `./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64` |
 | `ADMIN_API_TOKENS` | Bearer tokens for `/admin/*` on :4001 (comma-separated, each ≥ 32 bytes) | `./scripts/generate-secret.sh --name ADMIN_API_TOKENS --bytes 32 --format hex` |
 | `JWT_PRIVATE_KEY_PATH` | Path to PEM private key | `./scripts/generate-keys.sh` |
 
@@ -153,6 +154,26 @@ Security practices:
 - Rotate `ADMIN_API_TOKENS` with two values live at once: deploy `<new>,<old>`, switch admin callers (and `SMOKE_ADMIN_TOKEN`) to `<new>`, then deploy `<new>` alone
 - **Audit persistence (GH-527):** audit events are now written to `audit_logs` (zap logging continues). Migration `000023` adds `audit_logs.user_agent` — run `/auth-migrate up` before rolling the new image. `AUDIT_RETENTION_DAYS` (default `365`, `0` = keep forever) controls the daily purge; no secret is involved. Dropped events (full buffer or DB error) are exported as `audit_events_dropped_total{reason}`
 - **Deployment order (GH-524):** every `/admin/*` route requires `Authorization: Bearer <token>`. Add `ADMIN_API_TOKENS` to the task definition / `.env.<environment>` **before** deploying this release. If it is unset the service still starts (public API unaffected) and logs one `ERROR`, but every `/admin/*` route returns `503 admin_api_disabled`. `/health` stays unauthenticated
+
+### Data-at-rest encryption
+
+GH-531 stops keeping bearer-grade values in the database or Redis in a usable form:
+
+- **One-time tokens are digests.** Email verification, email change and email revert tokens (Postgres) and password-reset tokens (Redis key `pw_reset:sha256:<hex>`) are stored as `sha256:<hex>` digests and looked up by digest. No key is involved. Migration `000024` digests the pending Postgres tokens, so verification, email-change and revert links already mailed keep working. **Deploy impact:** run `/auth-migrate up` right after the last old task has stopped, as the AWS deploy workflow does (stack first, then migrate). Links mailed before the rollout fail between the start of the rollout and the migration (a few minutes), then work again; links mailed by the new release are already digests and the migration skips them. `scripts/deploy.sh` migrates first: there, a link that the old container mails between the migration and the restart stops working for good. Password-reset links issued before the deploy (30-minute lifetime) stop working; users request a new one. `/auth-migrate down` past `000024` clears the pending tokens, because an old release would accept a stored digest as the token itself; roll the schema back before the image for the same reason.
+- **TOTP secrets and webhook signing secrets are encrypted** with AES-256-GCM when `DATA_ENCRYPTION_KEY` is set (stored as `v1:<nonce>:<ciphertext>`, base64). Without the key they remain plaintext and startup logs a WARN. With `CONFIG_STRICT=true` and `APP_ENV=production`, a missing key fails startup.
+
+Rollout:
+
+Releases before GH-531 cannot read encrypted secrets, so the key must not be set until every running task is on this release.
+
+1. Deploy this release with `DATA_ENCRYPTION_KEY` unset. If production already runs with `CONFIG_STRICT=true`, set `CONFIG_STRICT=false` in this same deploy; otherwise the new tasks refuse to start without the key. The guardrails then only log a WARN until step 4.
+2. Once every task runs this release, generate the key, store it with the other secrets (`./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64 --out .env.production`) and deploy again with it set. Do not let tasks with and without the key overlap: a task without it cannot read a secret that a task with it has encrypted, so TOTP logins fail intermittently until the last old task stops. To avoid that, stop the old tasks before starting the new ones, which means a short outage; with a normal rolling deploy, expect those failures during the overlap. New secrets are encrypted immediately; legacy plaintext rows keep working, and a TOTP secret is rewritten encrypted the first time it is read.
+3. Encrypt the remaining rows once by running `/auth-migrate encrypt-secrets` from the image with the same environment as the service, for example `docker compose -f deployments/docker-compose.<env>.yml run --rm --entrypoint /auth-migrate auth-service encrypt-secrets`. It needs `DATA_ENCRYPTION_KEY` and the same `DATABASE_URL` / `POSTGRES_*` variables as `up`. It is idempotent and safe on a live database.
+4. Set `CONFIG_STRICT=true` again if step 1 turned it off. If production was not strict before, turn it on once startup logs no `config guardrail violated` lines; production then refuses to start without the key.
+
+From step 2 on, do not roll back to a release before GH-531: TOTP login and webhook signatures break for every encrypted row.
+
+Do not remove or change the key while encrypted rows exist: they cannot be decrypted without it, and the service returns an error for those users/webhooks rather than falling back. There is no key rotation yet (the `v1:` prefix leaves room for it).
 
 ### Phase 3: HashiCorp Vault (Upgrade Path)
 
@@ -798,6 +819,7 @@ Rules checked (messages name the variable, never its value):
 - `REDIS_PASSWORD` is set and `REDIS_TLS=true`
 - `PASSWORD_PEPPER` and every `SYSTEM_SECRETS` entry are at least 32 bytes and do not start with `change-me` / `change_me`
 - `EMAIL_ENABLED=true`
+- `DATA_ENCRYPTION_KEY` is set (see [Data-at-rest encryption](#data-at-rest-encryption))
 
 Rollout: deploy with `CONFIG_STRICT` unset, fix whatever the `WARN` lines report
 (grep the logs for `config guardrail violated`), then set `CONFIG_STRICT=true`.

@@ -82,14 +82,14 @@ case "$FORMAT" in
         SECRET="$HEX_BYTES"
         ;;
     base64)
-        SECRET=$(echo "$HEX_BYTES" | xxd -r -p 2>/dev/null | base64)
+        SECRET=$(echo "$HEX_BYTES" | xxd -r -p 2>/dev/null | base64 || true)
         if [[ -z "$SECRET" ]]; then
             # xxd fallback via openssl
             SECRET=$(openssl rand -base64 "$BYTES")
         fi
         ;;
     base64url)
-        SECRET=$(echo "$HEX_BYTES" | xxd -r -p 2>/dev/null | base64 | tr '+/' '-_' | tr -d '=')
+        SECRET=$(echo "$HEX_BYTES" | xxd -r -p 2>/dev/null | base64 | tr '+/' '-_' | tr -d '=' || true)
         if [[ -z "$SECRET" ]]; then
             SECRET=$(openssl rand -base64 "$BYTES" | tr '+/' '-_' | tr -d '=')
         fi

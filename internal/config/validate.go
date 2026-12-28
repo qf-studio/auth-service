@@ -64,6 +64,9 @@ func (c *Config) guardrailViolations() []string {
 	if !c.Email.Enabled {
 		v = append(v, "EMAIL_ENABLED: must be true (otherwise reset and verification emails are only logged)")
 	}
+	if len(c.Encryption.Key) == 0 {
+		v = append(v, "DATA_ENCRYPTION_KEY: must be set (otherwise TOTP and webhook signing secrets are stored in plaintext)")
+	}
 	return v
 }
 

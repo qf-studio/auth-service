@@ -17,12 +17,13 @@ const (
 // compliantConfig returns a production Config that violates no guardrail.
 func compliantConfig() *Config {
 	return &Config{
-		App:      AppConfig{Env: "production"},
-		Postgres: PostgresConfig{SSLMode: "require"},
-		Redis:    RedisConfig{Password: "fake-redis-password", TLS: true},
-		JWT:      JWTConfig{SystemSecrets: []string{fakeSecretA, fakeSecretB}},
-		Argon2:   Argon2Config{Pepper: fakeSecretA},
-		Email:    EmailConfig{Enabled: true},
+		App:        AppConfig{Env: "production"},
+		Postgres:   PostgresConfig{SSLMode: "require"},
+		Redis:      RedisConfig{Password: "fake-redis-password", TLS: true},
+		JWT:        JWTConfig{SystemSecrets: []string{fakeSecretA, fakeSecretB}},
+		Argon2:     Argon2Config{Pepper: fakeSecretA},
+		Email:      EmailConfig{Enabled: true},
+		Encryption: EncryptionConfig{Key: []byte(fakeSecretA)},
 	}
 }
 
@@ -53,6 +54,7 @@ func TestValidate_Rules(t *testing.T) {
 		{"short system secret", func(c *Config) { c.JWT.SystemSecrets = []string{fakeSecretA, "short"} }, "SYSTEM_SECRETS: entry 2: shorter than 32"},
 		{"placeholder system secret", func(c *Config) { c.JWT.SystemSecrets = []string{"change-me-" + fakeSecretA} }, "SYSTEM_SECRETS: entry 1: is a placeholder"},
 		{"email disabled", func(c *Config) { c.Email.Enabled = false }, "EMAIL_ENABLED"},
+		{"data encryption key unset", func(c *Config) { c.Encryption.Key = nil }, "DATA_ENCRYPTION_KEY"},
 	}
 
 	for _, r := range rules {
@@ -118,14 +120,14 @@ func TestValidate_ReportsEveryViolation(t *testing.T) {
 	}
 	_, err := cfg.Validate()
 	require.Error(t, err)
-	for _, want := range []string{"POSTGRES_SSLMODE", "REDIS_PASSWORD", "REDIS_TLS", "PASSWORD_PEPPER", "SYSTEM_SECRETS", "EMAIL_ENABLED"} {
+	for _, want := range []string{"POSTGRES_SSLMODE", "REDIS_PASSWORD", "REDIS_TLS", "PASSWORD_PEPPER", "SYSTEM_SECRETS", "EMAIL_ENABLED", "DATA_ENCRYPTION_KEY"} {
 		assert.Contains(t, err.Error(), want)
 	}
 
 	cfg.App.Strict = false
 	warnings, err := cfg.Validate()
 	require.NoError(t, err)
-	assert.Len(t, warnings, 6)
+	assert.Len(t, warnings, 7)
 }
 
 func TestValidate_NeverEchoesSecretValues(t *testing.T) {
