@@ -164,10 +164,14 @@ GH-531 stops keeping bearer-grade values in the database or Redis in a usable fo
 
 Rollout:
 
-1. Generate the key and store it with the other secrets: `./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64 --out .env.production`.
-2. Deploy this release without the key first, and set `DATA_ENCRYPTION_KEY` in a second deploy once every task runs it. Releases before GH-531 cannot read encrypted secrets, so setting the key in the same rolling deploy, or rolling back past this release afterwards, breaks TOTP login and webhook signatures for encrypted rows. New secrets are encrypted immediately; legacy plaintext rows keep working, and a TOTP secret is rewritten encrypted the first time it is read.
+Releases before GH-531 cannot read encrypted secrets, so the key must not be set until every running task is on this release.
+
+1. Deploy this release with `DATA_ENCRYPTION_KEY` unset. If production already runs with `CONFIG_STRICT=true`, set `CONFIG_STRICT=false` in this same deploy; otherwise the new tasks refuse to start without the key. The guardrails then only log a WARN until step 4.
+2. Once every task runs this release, generate the key, store it with the other secrets (`./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64 --out .env.production`) and deploy again with it set. New secrets are encrypted immediately; legacy plaintext rows keep working, and a TOTP secret is rewritten encrypted the first time it is read.
 3. Encrypt the remaining rows once: `DATA_ENCRYPTION_KEY=... /auth-migrate encrypt-secrets` (same `DATABASE_URL` / `POSTGRES_*` variables as `up`). It is idempotent and safe on a live database.
-4. Optionally set `CONFIG_STRICT=true` so production refuses to start without the key.
+4. Set `CONFIG_STRICT=true` again if step 1 turned it off. If production was not strict before, turn it on once startup logs no `config guardrail violated` lines; production then refuses to start without the key.
+
+From step 2 on, do not roll back to a release before GH-531: TOTP login and webhook signatures break for every encrypted row.
 
 Do not remove or change the key while encrypted rows exist: they cannot be decrypted without it, and the service returns an error for those users/webhooks rather than falling back. There is no key rotation yet (the `v1:` prefix leaves room for it).
 
