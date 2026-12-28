@@ -1,8 +1,8 @@
 # TASK-11: ops(db): check prod users for emails that differ only by case before migration 000022 deploys
 
 **Created:** 2026-10-27
-**Status:** 📋 Issue #573, assigned to Nelya (human ops task, no `pilot` label)
-**Last Updated:** 2026-10-27
+**Status:** ✅ Done 2026-12-02 (#573): 0 collisions; v0.77.1 deployed after it
+**Last Updated:** 2026-12-28
 
 ## Context
 
