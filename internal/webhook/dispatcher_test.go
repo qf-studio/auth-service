@@ -271,6 +271,39 @@ func TestDeliverSingle_ServerError(t *testing.T) {
 	assert.Equal(t, 500, *delivery.ResponseCode)
 }
 
+// partialWebhookRepo returns usable webhooks together with an error, as the
+// Postgres repository does when one secret cannot be decrypted.
+type partialWebhookRepo struct{ *memWebhookRepo }
+
+func (r partialWebhookRepo) FindActiveByEventType(ctx context.Context, tenantID uuid.UUID, eventType string) ([]*domain.Webhook, error) {
+	usable, _ := r.memWebhookRepo.FindActiveByEventType(ctx, tenantID, eventType)
+	return usable, fmt.Errorf("decrypt webhook secret: bad key")
+}
+
+func TestDispatch_UnreadableWebhookDoesNotSilenceTheOthers(t *testing.T) {
+	received := make(chan struct{}, 1)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	repo := partialWebhookRepo{&memWebhookRepo{webhooks: []*domain.Webhook{{
+		ID: uuid.New(), URL: ts.URL, EventTypes: []string{"user.created"}, Active: true,
+	}}}}
+	d := NewDispatcher(repo, &memDeliveryRepo{}, zap.NewNop())
+	trustLoopbackServer(d, ts)
+
+	d.Dispatch(context.Background(), "user.created", nil)
+	require.NoError(t, d.Close())
+
+	select {
+	case <-received:
+	default:
+		t.Fatal("the usable webhook got no delivery")
+	}
+}
+
 func TestDispatcher_NameAndClose(t *testing.T) {
 	d := NewDispatcher(&memWebhookRepo{}, &memDeliveryRepo{}, zap.NewNop())
 	assert.Equal(t, "webhook-dispatcher", d.Name())

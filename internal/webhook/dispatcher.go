@@ -112,8 +112,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, eventType string, data map[st
 	tenantID := domain.TenantIDFromContext(ctx)
 	webhooks, err := d.webhookRepo.FindActiveByEventType(ctx, tenantID, eventType)
 	if err != nil {
-		d.logger.Error("find webhooks for dispatch failed", zap.String("event_type", eventType), zap.Error(err))
-		return
+		// The usable webhooks are still returned when only some are unreadable.
+		d.logger.Error("find webhooks for dispatch failed",
+			zap.String("event_type", eventType), zap.Int("usable", len(webhooks)), zap.Error(err))
 	}
 
 	payload := Payload{
