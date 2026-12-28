@@ -19,7 +19,7 @@ func testBox(t *testing.T) *Box {
 
 func TestDigest(t *testing.T) {
 	d := Digest("abc")
-	assert.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", d)
+	assert.Equal(t, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", d)
 	assert.NotEqual(t, "abc", d)
 	assert.Equal(t, d, Digest("abc"))
 }

@@ -13,8 +13,9 @@ import (
 )
 
 // TestMigration_DigestEmailTokens proves 000024 turns pending plaintext tokens
-// into exactly the digests the repository looks up, leaves NULLs alone, and
-// clears the digests on the way down.
+// into exactly the digests the repository looks up, leaves NULLs and digests
+// that the new release has already written alone, and clears the digests on the
+// way down.
 func TestMigration_DigestEmailTokens(t *testing.T) {
 	m, dsn := testMigrate(t)
 	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
@@ -40,7 +41,9 @@ func TestMigration_DigestEmailTokens(t *testing.T) {
 		INSERT INTO users (id, tenant_id, email, password_hash, name, email_verify_token, email_change_token, email_revert_token)
 		VALUES ('gh531-all', $1, 'gh531-all@test.com', 'x', 'n', 'raw-verify', 'raw-change', 'raw-revert'),
 		       ('gh531-one', $1, 'gh531-one@test.com', 'x', 'n', NULL, NULL, 'raw-revert-2'),
-		       ('gh531-none', $1, 'gh531-none@test.com', 'x', 'n', NULL, NULL, NULL)`, defaultTenantID)
+		       ('gh531-new', $1, 'gh531-new@test.com', 'x', 'n', 'raw-verify-3', $2, $3),
+		       ('gh531-none', $1, 'gh531-none@test.com', 'x', 'n', NULL, NULL, NULL)`,
+		defaultTenantID, secretbox.Digest("new-change"), secretbox.Digest("new-revert"))
 	require.NoError(t, err)
 
 	tokens := func(id string) (verify, change, revert *string) {
@@ -64,6 +67,10 @@ func TestMigration_DigestEmailTokens(t *testing.T) {
 	require.Nil(t, verify)
 	require.Nil(t, change)
 	require.Equal(t, digest("raw-revert-2"), revert)
+	verify, change, revert = tokens("gh531-new")
+	require.Equal(t, digest("raw-verify-3"), verify)
+	require.Equal(t, digest("new-change"), change, "a digest must not be digested again")
+	require.Equal(t, digest("new-revert"), revert, "a digest must not be digested again")
 	verify, change, revert = tokens("gh531-none")
 	require.Nil(t, verify)
 	require.Nil(t, change)

@@ -23,17 +23,22 @@ const (
 	// versionPrefix marks a sealed value. Anything without it is treated as
 	// legacy plaintext, so the format can evolve (v2:...) without a flag day.
 	versionPrefix = "v1:"
+
+	// digestPrefix marks a token digest. Raw tokens are 64 hex characters, the
+	// same shape as a bare SHA-256, so without it migration 000024 could not
+	// tell a digest from a legacy token and would digest it a second time.
+	digestPrefix = "sha256:"
 )
 
 // ErrKeyRequired is returned when a sealed value is read but no key is configured.
 var ErrKeyRequired = errors.New("secretbox: value is encrypted but DATA_ENCRYPTION_KEY is not set")
 
-// Digest returns the lowercase hex SHA-256 of a one-time token. Tokens are
-// 256-bit random values, so a plain digest (not a slow hash) is sufficient and
-// keeps lookups indexable; it is the same scheme as API keys (migration 000019).
+// Digest returns "sha256:" and the lowercase hex SHA-256 of a one-time token.
+// Tokens are 256-bit random values, so a plain digest (not a slow hash) is
+// sufficient and keeps lookups indexable, as for API keys (migration 000019).
 func Digest(token string) string {
 	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
+	return digestPrefix + hex.EncodeToString(sum[:])
 }
 
 // Box encrypts and decrypts secrets. A nil *Box is valid and passes values
