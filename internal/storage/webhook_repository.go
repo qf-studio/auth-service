@@ -88,13 +88,26 @@ func NewPostgresWebhookRepository(pool *pgxpool.Pool, box *secretbox.Box) *Postg
 }
 
 // open decrypts the signing secret of a freshly scanned webhook in place.
-// Legacy plaintext values pass through unchanged.
-func (r *PostgresWebhookRepository) open(wh *domain.Webhook) error {
-	secret, err := r.box.Decrypt(wh.SecretHash)
+//
+// A legacy plaintext value is sealed in the database once a key is configured,
+// as for TOTP secrets (GH-590). Every path that needs the secret, including
+// Update, comes through here, so no separate write path has to handle it. Best
+// effort: the secret is already in hand, and `migrate encrypt-secrets` covers
+// rows that are never used. The compare-and-set on the old value keeps a
+// concurrent write safe.
+func (r *PostgresWebhookRepository) open(ctx context.Context, wh *domain.Webhook) error {
+	stored := wh.SecretHash
+	secret, err := r.box.Decrypt(stored)
 	if err != nil {
 		return fmt.Errorf("decrypt webhook %s secret: %w", wh.ID, err)
 	}
 	wh.SecretHash = secret
+
+	if r.box.Enabled() && stored != "" && !secretbox.IsEncrypted(stored) {
+		if sealed, sealErr := r.box.Encrypt(stored); sealErr == nil {
+			_, _ = r.pool.Exec(ctx, `UPDATE webhooks SET secret_hash = $1 WHERE id = $2 AND secret_hash = $3`, sealed, wh.ID, stored)
+		}
+	}
 	return nil
 }
 
@@ -151,13 +164,15 @@ func (r *PostgresWebhookRepository) FindByID(ctx context.Context, tenantID uuid.
 	if err != nil {
 		return nil, fmt.Errorf("find webhook %s: %w", id, err)
 	}
-	if err := r.open(wh); err != nil {
+	if err := r.open(ctx, wh); err != nil {
 		return nil, err
 	}
 	return wh, nil
 }
 
 // FindActiveByEventType returns all active webhooks subscribed to a given event type for a tenant.
+// A webhook whose secret cannot be decrypted is left out and reported in the
+// error, next to the usable ones: one bad row must not silence the others.
 func (r *PostgresWebhookRepository) FindActiveByEventType(ctx context.Context, tenantID uuid.UUID, eventType string) ([]*domain.Webhook, error) {
 	query := fmt.Sprintf(`SELECT %s FROM webhooks WHERE active = true AND $1 = ANY(event_types) AND tenant_id = $2`, webhookColumns)
 	rows, err := r.pool.Query(ctx, query, eventType, tenantID)
@@ -166,7 +181,7 @@ func (r *PostgresWebhookRepository) FindActiveByEventType(ctx context.Context, t
 	}
 	defer rows.Close()
 
-	var webhooks []*domain.Webhook
+	var scanned []*domain.Webhook
 	for rows.Next() {
 		wh := &domain.Webhook{}
 		if err := rows.Scan(
@@ -175,16 +190,23 @@ func (r *PostgresWebhookRepository) FindActiveByEventType(ctx context.Context, t
 		); err != nil {
 			return nil, fmt.Errorf("scan webhook: %w", err)
 		}
-		if err := r.open(wh); err != nil {
-			return nil, err
-		}
-		webhooks = append(webhooks, wh)
+		scanned = append(scanned, wh)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate webhooks: %w", err)
 	}
+	rows.Close() // open may write; do not hold a second connection meanwhile
 
-	return webhooks, nil
+	var webhooks []*domain.Webhook
+	var unreadable []error
+	for _, wh := range scanned {
+		if err := r.open(ctx, wh); err != nil {
+			unreadable = append(unreadable, err)
+			continue
+		}
+		webhooks = append(webhooks, wh)
+	}
+	return webhooks, errors.Join(unreadable...)
 }
 
 // Create inserts a new webhook.
@@ -206,7 +228,7 @@ func (r *PostgresWebhookRepository) Create(ctx context.Context, wh *domain.Webho
 	if err != nil {
 		return nil, fmt.Errorf("insert webhook: %w", err)
 	}
-	if err := r.open(result); err != nil {
+	if err := r.open(ctx, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -228,7 +250,7 @@ func (r *PostgresWebhookRepository) Update(ctx context.Context, wh *domain.Webho
 		}
 		return nil, fmt.Errorf("update webhook: %w", err)
 	}
-	if err := r.open(result); err != nil {
+	if err := r.open(ctx, result); err != nil {
 		return nil, err
 	}
 	return result, nil

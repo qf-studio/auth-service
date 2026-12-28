@@ -96,6 +96,10 @@ func TestTokenDigestMigration_AfterRollout(t *testing.T) {
 	require.NoError(t, repo.SetEmailVerifyToken(ctx, tid, newUser, "new-verify", exp))
 	require.NoError(t, repo.SetPendingEmailChange(ctx, tid, newUser, "new-pending@example.com", "new-change", exp, "new-revert", exp))
 
+	// The new release never accepts a value that is stored as is.
+	_, err = repo.ConsumeEmailVerifyToken(ctx, tid, "old-verify")
+	require.ErrorIs(t, err, storage.ErrNotFound)
+
 	require.NoError(t, m.Migrate(24))
 
 	for _, release := range []string{"old", "new"} {
@@ -145,4 +149,63 @@ func TestEncryptExistingSecrets_LegacyTOTP(t *testing.T) {
 	require.Equal(t, totp, got.Secret)
 	_, err = keyless.GetSecret(ctx, tid, userID)
 	require.ErrorIs(t, err, secretbox.ErrKeyRequired)
+}
+
+// TestWebhookSecretsAtRest covers webhook signing secrets on the real schema
+// (GH-590): a legacy plaintext row is sealed the first time it is used, and one
+// row that the key cannot open does not hide the tenant's other webhooks.
+func TestWebhookSecretsAtRest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode (requires Docker)")
+	}
+	m, pool := scratchDatabase(t)
+	require.NoError(t, m.Up())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tid := domain.DefaultTenantID
+	box, err := secretbox.New(bytes.Repeat([]byte{0x24}, secretbox.KeySize))
+	require.NoError(t, err)
+	otherBox, err := secretbox.New(bytes.Repeat([]byte{0x42}, secretbox.KeySize))
+	require.NoError(t, err)
+	repo := storage.NewPostgresWebhookRepository(pool, box)
+
+	create := func(r *storage.PostgresWebhookRepository, secret string) *domain.Webhook {
+		t.Helper()
+		now := time.Now().UTC()
+		wh, createErr := r.Create(ctx, &domain.Webhook{
+			ID: uuid.New(), TenantID: tid, URL: "https://hooks.example.com", SecretHash: secret,
+			EventTypes: []string{"user.created"}, Active: true, CreatedAt: now, UpdatedAt: now,
+		})
+		require.NoError(t, createErr)
+		return wh
+	}
+	stored := func(id uuid.UUID) string {
+		t.Helper()
+		var v string
+		require.NoError(t, pool.QueryRow(ctx, "SELECT secret_hash FROM webhooks WHERE id = $1", id).Scan(&v))
+		return v
+	}
+
+	// Written while no key was configured, then changed by an admin.
+	patched := create(storage.NewPostgresWebhookRepository(pool, nil), "legacy-patched")
+	require.Equal(t, "legacy-patched", stored(patched.ID))
+	patched.URL = "https://hooks.example.com/changed"
+	updated, err := repo.Update(ctx, patched)
+	require.NoError(t, err)
+	require.Equal(t, "legacy-patched", updated.SecretHash, "callers get the usable secret back")
+	require.True(t, secretbox.IsEncrypted(stored(patched.ID)), "an update must seal a legacy secret")
+
+	// Written while no key was configured, then used for a delivery.
+	dispatched := create(storage.NewPostgresWebhookRepository(pool, nil), "legacy-dispatched")
+	unreadable := create(storage.NewPostgresWebhookRepository(pool, otherBox), "other-key")
+
+	active, err := repo.FindActiveByEventType(ctx, tid, "user.created")
+	require.ErrorContains(t, err, unreadable.ID.String())
+	secrets := map[uuid.UUID]string{}
+	for _, wh := range active {
+		secrets[wh.ID] = wh.SecretHash
+	}
+	require.Equal(t, map[uuid.UUID]string{patched.ID: "legacy-patched", dispatched.ID: "legacy-dispatched"}, secrets)
+	require.True(t, secretbox.IsEncrypted(stored(dispatched.ID)), "a read must seal a legacy secret")
 }
