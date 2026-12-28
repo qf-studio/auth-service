@@ -90,6 +90,8 @@ type DPoPProofClaims struct {
 // DPoPService defines the operations for DPoP proof validation.
 type DPoPService interface {
 	Enabled() bool
+	// ValidateProof validates a token-request proof. It returns
+	// domain.ErrUseDPoPNonce when the proof needs a server nonce.
 	ValidateProof(ctx context.Context, proofJWT, httpMethod, httpURI string) (*DPoPProofClaims, error)
 	IssueNonce(ctx context.Context) (string, error)
 }

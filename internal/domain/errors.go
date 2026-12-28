@@ -21,6 +21,10 @@ const (
 	// the endpoint requires (RFC 6750 §3.1; e.g. userinfo without openid).
 	CodeInsufficientScope = "insufficient_scope"
 
+	// CodeUseDPoPNonce is returned when a DPoP proof must be repeated with the
+	// server nonce from the DPoP-Nonce response header (RFC 9449 §8).
+	CodeUseDPoPNonce = "use_dpop_nonce"
+
 	// CodeAdminAPIDisabled is returned (503) by every /admin/* route when no
 	// ADMIN_API_TOKENS are configured (GH-524).
 	CodeAdminAPIDisabled = "admin_api_disabled"

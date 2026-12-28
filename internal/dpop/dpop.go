@@ -21,6 +21,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
+
+	"github.com/qf-studio/auth-service/internal/config"
+	"github.com/qf-studio/auth-service/internal/domain"
 )
 
 const (
@@ -36,8 +39,8 @@ const (
 	// nonceBytes is the number of random bytes for nonce generation (16 bytes = 128 bits).
 	nonceBytes = 16
 
-	// defaultJTIWindow is the default deduplication window for DPoP proof JTIs.
-	defaultJTIWindow = 5 * time.Minute
+	// defaultMaxProofAge is the default maximum age of a proof, measured from iat.
+	defaultMaxProofAge = 5 * time.Minute
 
 	// defaultNonceTTL is the default lifetime for server-issued nonces.
 	defaultNonceTTL = 5 * time.Minute
@@ -49,14 +52,20 @@ const (
 // Error codes per RFC 9449 section 7.
 var (
 	ErrInvalidProof = fmt.Errorf("invalid_dpop_proof")
-	ErrUseNonce     = fmt.Errorf("use_dpop_nonce")
+	ErrUseNonce     = domain.ErrUseDPoPNonce
 )
 
 // Config holds DPoP validation settings.
 type Config struct {
 	// NonceRequired requires a server-issued nonce in every DPoP proof.
 	NonceRequired bool
-	// JTIWindow is the deduplication window for proof JTIs (default: 5 min).
+	// ATHWarnOnly logs a missing or wrong ath claim and accepts the proof
+	// instead of rejecting it.
+	ATHWarnOnly bool
+	// MaxProofAge is the maximum accepted proof age, measured from iat (default: 5 min).
+	MaxProofAge time.Duration
+	// JTIWindow is how long proof JTIs are remembered. Values shorter than
+	// MaxProofAge + MaxClockSkew are raised to it (see JTIRetention).
 	JTIWindow time.Duration
 	// NonceTTL is the lifetime for server-issued nonces (default: 5 min).
 	NonceTTL time.Duration
@@ -66,11 +75,29 @@ type Config struct {
 	AllowedAlgorithms []string
 }
 
-func (c Config) jtiWindow() time.Duration {
-	if c.JTIWindow > 0 {
-		return c.JTIWindow
+// NewConfig maps the DPOP_* service settings to a validator Config. Settings
+// without an environment variable keep the validator defaults.
+func NewConfig(cfg config.DPoPConfig) Config {
+	return Config{
+		NonceRequired: cfg.NonceRequired,
+		ATHWarnOnly:   cfg.ATHMode == config.DPoPATHWarn,
+		JTIWindow:     cfg.JTIWindow,
+		NonceTTL:      cfg.NonceTTL,
 	}
-	return defaultJTIWindow
+}
+
+func (c Config) maxProofAge() time.Duration {
+	if c.MaxProofAge > 0 {
+		return c.MaxProofAge
+	}
+	return defaultMaxProofAge
+}
+
+// JTIRetention returns how long a JTI is remembered. A proof dated MaxClockSkew in
+// the future stays acceptable for MaxProofAge + MaxClockSkew, so the JTI must
+// live at least that long or the proof could be replayed after its key expires.
+func (c Config) JTIRetention() time.Duration {
+	return max(c.JTIWindow, c.maxProofAge()+c.maxClockSkew())
 }
 
 func (c Config) nonceTTL() time.Duration {
@@ -277,16 +304,15 @@ func (v *Validator) validateClaims(claims jwt.MapClaims, httpMethod, httpURL, ac
 	if iat.After(now.Add(skew)) {
 		return nil, fmt.Errorf("%w: iat is in the future", ErrInvalidProof)
 	}
-	if iat.Before(now.Add(-v.cfg.jtiWindow())) {
+	if iat.Before(now.Add(-v.cfg.maxProofAge())) {
 		return nil, fmt.Errorf("%w: iat is too old", ErrInvalidProof)
 	}
 
 	// If access token provided, validate ath claim.
 	ath, _ := claims["ath"].(string)
 	if accessToken != "" {
-		expectedATH := ComputeATH(accessToken)
-		if ath != expectedATH {
-			return nil, fmt.Errorf("%w: ath mismatch", ErrInvalidProof)
+		if err := v.checkATH(ath, accessToken, httpMethod, httpURL); err != nil {
+			return nil, err
 		}
 	}
 
@@ -300,6 +326,27 @@ func (v *Validator) validateClaims(claims jwt.MapClaims, httpMethod, httpURL, ac
 		ath:   ath,
 		nonce: nonce,
 	}, nil
+}
+
+// checkATH verifies that the ath claim is the hash of the presented access token.
+func (v *Validator) checkATH(ath, accessToken, httpMethod, httpURL string) error {
+	if ath == ComputeATH(accessToken) {
+		return nil
+	}
+
+	reason := "mismatch"
+	if ath == "" {
+		reason = "missing"
+	}
+	if v.cfg.ATHWarnOnly {
+		v.logger.Warn("dpop proof ath claim not valid, accepted in warn mode",
+			zap.String("reason", reason),
+			zap.String("method", httpMethod),
+			zap.String("url", httpURL),
+		)
+		return nil
+	}
+	return fmt.Errorf("%w: ath %s", ErrInvalidProof, reason)
 }
 
 // handleNonce validates the nonce claim based on the server's nonce policy.
@@ -400,7 +447,7 @@ func (v *Validator) checkAndStoreJTI(ctx context.Context, jti string) error {
 	key := jtiKeyPrefix + jti
 	result, err := v.redis.SetArgs(ctx, key, "1", redis.SetArgs{
 		Mode: "NX",
-		TTL:  v.cfg.jtiWindow(),
+		TTL:  v.cfg.JTIRetention(),
 	}).Result()
 	if err == redis.Nil {
 		return fmt.Errorf("%w: jti already used (replay)", ErrInvalidProof)
@@ -412,16 +459,12 @@ func (v *Validator) checkAndStoreJTI(ctx context.Context, jti string) error {
 	return nil
 }
 
-// validateNonce checks whether a nonce exists in Redis and deletes it (one-time use).
+// validateNonce consumes a nonce and reports whether it existed. A single DEL
+// does both, so concurrent requests cannot use the same nonce twice.
 func (v *Validator) validateNonce(ctx context.Context, nonce string) (bool, error) {
-	key := nonceKeyPrefix + nonce
-	n, err := v.redis.Exists(ctx, key).Result()
+	n, err := v.redis.Del(ctx, nonceKeyPrefix+nonce).Result()
 	if err != nil {
-		return false, fmt.Errorf("check nonce: %w", err)
-	}
-	if n > 0 {
-		// Nonces are single-use.
-		v.redis.Del(ctx, key)
+		return false, fmt.Errorf("consume nonce: %w", err)
 	}
 	return n > 0, nil
 }

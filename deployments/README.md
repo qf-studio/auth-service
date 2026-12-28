@@ -14,6 +14,7 @@ Covers staging and production environments, secrets management, monitoring, roll
   - [Staging](#staging-deployment)
   - [Production](#production-deployment)
 - [gRPC Caller Authentication](#grpc-caller-authentication)
+- [DPoP](#dpop)
 - [Running Migrations from the Image](#running-migrations-from-the-image)
 - [Verifying a Live Deployment (Smoke Image)](#verifying-a-live-deployment-smoke-image)
 - [Monitoring](#monitoring)
@@ -349,6 +350,26 @@ Treat the tokens as secrets (environment file / secrets manager, never committed
 4. Set `GRPC_AUTH_MODE=enforce`. Set `SMOKE_GRPC_TOKEN` for the smoke image first if it runs against this deployment.
 
 Rolling back is the same switch: set `GRPC_AUTH_MODE=warn`.
+
+---
+
+## DPoP
+
+DPoP (RFC 9449) binds tokens to a client key. It is off by default. With `DPOP_ENABLED=true` the server validates the proof in the `DPoP` header on `POST /auth/token` and on `/auth/*` endpoints called with a DPoP-bound access token. Proofs must be signed with ES256 or EdDSA; any other algorithm is rejected. Behind a load balancer that terminates TLS, set `TRUSTED_PROXY_CIDRS` first (see [Running Behind an AWS ALB](#running-behind-an-aws-alb-tls-terminating-load-balancer)).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DPOP_ENABLED` | `false` | Turns DPoP on. The other variables have no effect while it is `false`. |
+| `DPOP_ATH_MODE` | `warn` | What to do when the proof for a protected endpoint has a missing or wrong `ath` claim (base64url SHA-256 of the access token as sent, `qf_at_` prefix included). `warn` accepts the request and logs a `WARN` (fields `reason`=`missing`\|`mismatch`, `method`, `url`). `enforce` rejects it with 401. `POST /auth/token` never checks `ath`. |
+| `DPOP_NONCE_REQUIRED` | `false` | When `true`, every proof must carry a server nonce. A proof without a valid one gets `401` with error `use_dpop_nonce` and a fresh nonce in the `DPoP-Nonce` header; the client repeats the request with a new proof that contains it. |
+| `DPOP_NONCE_TTL` | `5m` | Lifetime of an unused server nonce. |
+| `DPOP_JTI_WINDOW` | `1m` | How long proof `jti` values are remembered to detect replays. A proof is accepted up to 5 minutes after its `iat`, with 60 seconds of clock skew, so any value below `6m` is raised to `6m`. |
+
+To move to `DPOP_ATH_MODE=enforce`, run with `warn` until the `dpop proof ath claim not valid` warnings stop.
+
+Before setting `DPOP_NONCE_REQUIRED=true`, check that every client handles `use_dpop_nonce`. A nonce works for one request only, and the server sends a nonce only in the 401 response, so each DPoP request takes two round trips.
+
+Browser clients also need the headers in the CORS settings: add `DPoP` to `CORS_ALLOWED_HEADERS`, and `DPoP-Nonce,WWW-Authenticate` to `CORS_EXPOSE_HEADERS`.
 
 ---
 

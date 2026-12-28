@@ -16,13 +16,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/qf-studio/auth-service/internal/api"
+	"github.com/qf-studio/auth-service/internal/config"
 	"github.com/qf-studio/auth-service/internal/domain"
+	"github.com/qf-studio/auth-service/internal/dpop"
 	"github.com/qf-studio/auth-service/internal/health"
 	"github.com/qf-studio/auth-service/internal/middleware"
 )
@@ -69,11 +74,20 @@ func computeThumbprint(t *testing.T, pub *ecdsa.PublicKey) string {
 
 func buildDPoPProof(t *testing.T, key *ecdsa.PrivateKey, method, uri, jti string) string {
 	t.Helper()
+	return buildDPoPProofWith(t, key, method, uri, jti, nil)
+}
+
+// buildDPoPProofWith is buildDPoPProof with extra claims (ath, nonce).
+func buildDPoPProofWith(t *testing.T, key *ecdsa.PrivateKey, method, uri, jti string, extra jwt.MapClaims) string {
+	t.Helper()
 	claims := jwt.MapClaims{
 		"jti": jti,
 		"htm": method,
 		"htu": uri,
 		"iat": float64(time.Now().Unix()),
+	}
+	for k, v := range extra {
+		claims[k] = v
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = "dpop+jwt"
@@ -124,7 +138,10 @@ type mockDPoPMWValidator struct {
 }
 
 func (m *mockDPoPMWValidator) Enabled() bool { return m.enabled }
-func (m *mockDPoPMWValidator) ValidateProof(_ context.Context, _, _, httpURI string) (string, error) {
+func (m *mockDPoPMWValidator) IssueNonce(_ context.Context) (string, error) {
+	return "test-nonce", nil
+}
+func (m *mockDPoPMWValidator) ValidateProof(_ context.Context, _, _, httpURI, _ string) (string, error) {
 	m.gotHTU = httpURI
 	if m.expectedHTU != "" && httpURI != m.expectedHTU {
 		return "", fmt.Errorf("htu %q does not match %q", m.expectedHTU, httpURI)
@@ -616,4 +633,115 @@ func TestDPoP_ProtectedEndpoint_UnboundToken_NoProofNeeded(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// --- Real dpop.Validator behind the router (GH-540) ---
+
+const dpopBoundTestToken = "qf_at_dpop_bound_token" //nolint:gosec // test value
+
+// newRealDPoPRouter wires the router with the production adapters around one
+// dpop.Validator, as cmd/server does. The access token is bound to thumbprint.
+func newRealDPoPRouter(t *testing.T, cfg config.DPoPConfig, thumbprint string) *gin.Engine {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rc := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rc.Close() })
+	validator := dpop.NewValidator(dpop.NewConfig(cfg), rc, zap.NewNop())
+
+	tokenSvc := &mockTokenService{
+		refreshFn: func(_ context.Context, _ string) (*api.AuthResult, error) {
+			return &api.AuthResult{AccessToken: "qf_at_new", TokenType: "DPoP", ExpiresIn: 900}, nil
+		},
+	}
+	tokenValidator := &mockTokenValidator{
+		claims: &domain.TokenClaims{Subject: "user-dpop", TokenID: "tok-dpop", JKTThumbprint: thumbprint},
+	}
+	return newDPoPIntegrationRouter(&mockAuthService{}, tokenSvc,
+		dpop.NewAPIAdapter(validator), tokenValidator, dpop.NewMiddlewareValidator(validator), nil)
+}
+
+func TestDPoP_RealValidator_NonceRequired(t *testing.T) {
+	const host = "auth.example.test"
+	endpoints := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "token endpoint", method: http.MethodPost, path: "/auth/token", body: `{"grant_type":"refresh_token","refresh_token":"qf_rt_valid"}`},
+		{name: "protected endpoint", method: http.MethodGet, path: "/auth/me"},
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			key := generateECKey(t)
+			router := newRealDPoPRouter(t, config.DPoPConfig{
+				Enabled: true, NonceRequired: true, ATHMode: config.DPoPATHEnforce,
+			}, computeThumbprint(t, &key.PublicKey))
+
+			send := func(jti, nonce string) *httptest.ResponseRecorder {
+				extra := jwt.MapClaims{"ath": dpop.ComputeATH(dpopBoundTestToken)}
+				if nonce != "" {
+					extra["nonce"] = nonce
+				}
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				req.Host = host
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+dpopBoundTestToken)
+				req.Header.Set("DPoP", buildDPoPProofWith(t, key, ep.method, "http://"+host+ep.path, jti, extra))
+				router.ServeHTTP(w, req)
+				return w
+			}
+			assertChallenge := func(w *httptest.ResponseRecorder) string {
+				t.Helper()
+				assert.Equal(t, http.StatusUnauthorized, w.Code)
+				var body domain.ErrorResponse
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+				assert.Equal(t, "use_dpop_nonce", body.Error)
+				assert.Equal(t, "use_dpop_nonce", body.Code)
+				nonce := w.Header().Get("DPoP-Nonce")
+				require.NotEmpty(t, nonce)
+				return nonce
+			}
+
+			nonce := assertChallenge(send("jti-1", ""))
+			assert.Equal(t, http.StatusOK, send("jti-2", nonce).Code, "retry with the issued nonce succeeds")
+
+			next := assertChallenge(send("jti-3", nonce))
+			assert.NotEqual(t, nonce, next, "a reused nonce is answered with a new one")
+		})
+	}
+}
+
+func TestDPoP_RealValidator_ProtectedEndpoint_ATH(t *testing.T) {
+	const uri = "http://auth.example.test/auth/me"
+	tests := []struct {
+		name       string
+		mode       string
+		extra      jwt.MapClaims
+		wantStatus int
+	}{
+		{name: "warn, missing ath", mode: config.DPoPATHWarn, wantStatus: http.StatusOK},
+		{name: "enforce, missing ath", mode: config.DPoPATHEnforce, wantStatus: http.StatusUnauthorized},
+		{name: "enforce, ath of the presented token", mode: config.DPoPATHEnforce,
+			extra: jwt.MapClaims{"ath": dpop.ComputeATH(dpopBoundTestToken)}, wantStatus: http.StatusOK},
+		{name: "enforce, ath of another token", mode: config.DPoPATHEnforce,
+			extra: jwt.MapClaims{"ath": dpop.ComputeATH("qf_at_other")}, wantStatus: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := generateECKey(t)
+			router := newRealDPoPRouter(t, config.DPoPConfig{Enabled: true, ATHMode: tt.mode},
+				computeThumbprint(t, &key.PublicKey))
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, uri, http.NoBody)
+			req.Header.Set("Authorization", "Bearer "+dpopBoundTestToken)
+			req.Header.Set("DPoP", buildDPoPProofWith(t, key, http.MethodGet, uri, "jti-ath", tt.extra))
+			router.ServeHTTP(w, req)
+
+			assert.Equal(t, tt.wantStatus, w.Code)
+		})
+	}
 }

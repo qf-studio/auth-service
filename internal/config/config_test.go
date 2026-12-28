@@ -96,6 +96,8 @@ func TestLoad_AllDefaults(t *testing.T) {
 	assert.False(t, cfg.DPoP.Enabled)
 	assert.Equal(t, 5*time.Minute, cfg.DPoP.NonceTTL)
 	assert.Equal(t, 1*time.Minute, cfg.DPoP.JTIWindow)
+	assert.False(t, cfg.DPoP.NonceRequired)
+	assert.Equal(t, DPoPATHWarn, cfg.DPoP.ATHMode)
 
 	// OAuth defaults (all disabled)
 	assert.False(t, cfg.OAuth.Google.Enabled)
@@ -625,6 +627,8 @@ func TestLoad_DPoPCustomValues(t *testing.T) {
 	env["DPOP_ENABLED"] = "true"
 	env["DPOP_NONCE_TTL"] = "10m"
 	env["DPOP_JTI_WINDOW"] = "2m"
+	env["DPOP_NONCE_REQUIRED"] = "true"
+	env["DPOP_ATH_MODE"] = "Enforce"
 	setEnv(t, env)
 
 	cfg, err := Load()
@@ -633,6 +637,25 @@ func TestLoad_DPoPCustomValues(t *testing.T) {
 	assert.True(t, cfg.DPoP.Enabled)
 	assert.Equal(t, 10*time.Minute, cfg.DPoP.NonceTTL)
 	assert.Equal(t, 2*time.Minute, cfg.DPoP.JTIWindow)
+	assert.True(t, cfg.DPoP.NonceRequired)
+	assert.Equal(t, DPoPATHEnforce, cfg.DPoP.ATHMode)
+}
+
+func TestLoad_InvalidDPoPSwitches(t *testing.T) {
+	for name, value := range map[string]string{
+		"DPOP_NONCE_REQUIRED": "maybe",
+		"DPOP_ATH_MODE":       "off",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := requiredEnv()
+			env[name] = value
+			setEnv(t, env)
+
+			_, err := Load()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), name)
+		})
+	}
 }
 
 func TestLoad_InvalidDPoPNonceTTL(t *testing.T) {

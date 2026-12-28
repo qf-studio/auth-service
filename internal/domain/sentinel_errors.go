@@ -38,6 +38,10 @@ var (
 	// never checks aud, matching the pre-GH-506 permissive behavior.
 	ErrInvalidAudience = errors.New("token audience does not match expected audience")
 
+	// ErrUseDPoPNonce indicates a DPoP proof without a valid server nonce while
+	// nonces are required; the client must retry with a fresh one.
+	ErrUseDPoPNonce = errors.New(CodeUseDPoPNonce)
+
 	// Client errors.
 	ErrClientNotFound  = errors.New("client not found")
 	ErrClientSuspended = errors.New("client suspended")

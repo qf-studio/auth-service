@@ -2,6 +2,7 @@ package middleware_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -27,11 +28,20 @@ type mockDPoPValidator struct {
 	err         error
 	expectedHTU string
 	gotHTU      string
+	gotToken    string // access token passed for the ath check
+	nonceErr    error
 }
 
 func (m *mockDPoPValidator) Enabled() bool { return m.enabled }
-func (m *mockDPoPValidator) ValidateProof(_ context.Context, _, _, httpURI string) (string, error) {
+func (m *mockDPoPValidator) IssueNonce(_ context.Context) (string, error) {
+	if m.nonceErr != nil {
+		return "", m.nonceErr
+	}
+	return "test-nonce", nil
+}
+func (m *mockDPoPValidator) ValidateProof(_ context.Context, _, _, httpURI, accessToken string) (string, error) {
 	m.gotHTU = httpURI
+	m.gotToken = accessToken
 	if m.expectedHTU != "" && httpURI != m.expectedHTU {
 		return "", fmt.Errorf("htu %q does not match %q", m.expectedHTU, httpURI)
 	}
@@ -95,6 +105,60 @@ func TestDPoPMiddleware_BoundToken_ValidProof(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "qf_at_valid", dpopValidator.gotToken, "ath covers the token as presented, prefix included")
+}
+
+func TestDPoPMiddleware_BoundToken_NonceRequired(t *testing.T) {
+	tests := []struct {
+		name       string
+		nonceErr   error
+		wantStatus int
+		wantNonce  string
+		wantCode   string
+	}{
+		{
+			name:       "challenge carries a fresh nonce",
+			wantStatus: http.StatusUnauthorized,
+			wantNonce:  "test-nonce",
+			wantCode:   "use_dpop_nonce",
+		},
+		{
+			name:       "nonce cannot be issued",
+			nonceErr:   fmt.Errorf("redis down"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   domain.CodeInternalError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenValidator := &mockValidator{
+				claims: &domain.TokenClaims{Subject: "user-1", TokenID: "tok-1", JKTThumbprint: "jkt-1"},
+			}
+			dpopValidator := &mockDPoPValidator{
+				enabled:  true,
+				err:      fmt.Errorf("validate: %w", domain.ErrUseDPoPNonce),
+				nonceErr: tt.nonceErr,
+			}
+			router := newDPoPTestRouter(tokenValidator, dpopValidator, nil)
+
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/protected", http.NoBody)
+			req.Header.Set("Authorization", "Bearer qf_at_valid")
+			req.Header.Set("DPoP", "proof-without-nonce")
+			router.ServeHTTP(w, req)
+
+			assert.Equal(t, tt.wantStatus, w.Code)
+			assert.Equal(t, tt.wantNonce, w.Header().Get("DPoP-Nonce"))
+
+			var body domain.ErrorResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, tt.wantCode, body.Code)
+			if tt.wantNonce != "" {
+				assert.Equal(t, "use_dpop_nonce", body.Error)
+				assert.Contains(t, w.Header().Get("WWW-Authenticate"), `DPoP error="use_dpop_nonce"`)
+			}
+		})
+	}
 }
 
 func TestDPoPMiddleware_BoundToken_MissingProof(t *testing.T) {
