@@ -83,13 +83,13 @@
 5. Autopilot merges green PRs without a Navigator review. Review merged Pilot PRs before labeling issues that build on them.
 
 ### Deployment (rewritten 2026-09-06 — AWS cutover)
-- **Production**: `auth.quantflow.studio` — AWS ECS service `quantflow-svc-auth-service` behind a TLS-terminating ALB. Deployed by `.github/workflows/deploy-quantflow-aws.yml` ("Deploy QuantFlow AWS"): after a successful `v*` Release (or manual dispatch with an image tag) → mirror GHCR→ECR `quantflow/auth-service` → deploy stack → run `/auth-migrate` in-VPC via the `quantflow-auth-service-migrate` task definition → verify. One deploy at a time (concurrency group); first-create path uses DesiredCount=0 → migrate → scale to 2.
+- **Production**: `auth.quantflow.studio` — AWS ECS service `quantflow-svc-auth-service` behind a TLS-terminating ALB. Since 2026-12-02 the deploy does NOT run from this repository: this repository is public, and a public repository must not use the self-hosted deploy runner. The deploy workflow, the service template and its parameter values live in a private deploy repository. A deploy is started there by hand with a released `vX.Y.Z` tag: mirror GHCR→ECR `quantflow/auth-service` → deploy stack → run `/auth-migrate` in-VPC via the `quantflow-auth-service-migrate` task definition → verify. One deploy at a time (concurrency group).
 - Because the ALB terminates TLS, `TRUSTED_PROXY_CIDRS` must be set (VPC CIDRs) or DPoP `htu` validation fails (GH-508).
 - Old SSH deploy paths (`deploy-production.yml`/`deploy-staging.yml`) and `deploy-pointer-aws.yml` REMOVED 2026-09-06 (b3870b2, fa896d2). `scripts/deploy.sh` remains for local/VPS compose use only.
 - **Release**: push to main / `v*` tag → GHCR image (multi-arch) + **migration dry-run gate** on fresh Postgres 16 (never break this gate) + `auth-service-smoke:<tag>` image (#505) — run it against any live deployment: `docker run --rm -e SMOKE_BASE_URL=https://auth.quantflow.studio ghcr.io/qf-studio/auth-service-smoke:<tag>`.
 - **Consumers** (Pointer): its self-hosted auth copy is frozen; plan is to consume the shared `auth.quantflow.studio` instance (#465 checklist needs rewriting for that model).
 - Migrations run via CLI before scale-up, never at startup (runtime DB user has no ALTER).
-- Since 2026-10-26 the deploy job waits for a required reviewer on the `aws-quantflow` environment (Actions → run → Review deployments), and the self-hosted deploy runners accept only the deploy workflow from `main` — do not rename `.github/workflows/deploy-quantflow-aws.yml`.
+- This repository holds no AWS access and no deploy workflow. A release here (push to main, `v*` tag) only builds and pushes the images. Fork pull requests need approval for all external contributors (Settings → Actions).
 
 ---
 

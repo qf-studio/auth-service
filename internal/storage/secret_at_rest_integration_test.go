@@ -198,7 +198,7 @@ func TestEncryptExistingSecrets(t *testing.T) {
 	require.NoError(t, err)
 
 	whID := uuid.New()
-	_, err = pool.Exec(ctx, `INSERT INTO webhooks (id, url, secret_hash) VALUES ($1, 'https://example.test/h', 'whsec_legacy')`, whID)
+	_, err = pool.Exec(ctx, `INSERT INTO webhooks (id, tenant_id, url, secret_hash) VALUES ($1, $2, 'https://example.test/h', 'whsec_legacy')`, whID, domain.DefaultTenantID)
 	require.NoError(t, err)
 
 	report, err := storage.EncryptExistingSecrets(ctx, pool, box)

@@ -3,7 +3,7 @@
 # Stage 2: Minimal Alpine runtime
 
 # ---------- builder ----------
-FROM golang:1.26.10-alpine@sha256:27f2d3b83cfc5803c8078f8e730af0f7c431bf067afaec8f60a36fb763187cba AS builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -24,9 +24,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /bin/auth-migrate ./cmd/migrate
 
 # ---------- runtime ----------
-FROM alpine:3.21@sha256:ee16d92f96db08d9d2d07da48555a27f3a69d8f0759021dbc601195ed0d2b5bd
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
-RUN apk add --no-cache ca-certificates tzdata \
+# apk upgrade: the pinned base image is behind the Alpine package fixes (zlib, openssl).
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 appuser \
     && adduser -u 1000 -G appuser -D -h /home/appuser appuser
 

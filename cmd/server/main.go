@@ -54,6 +54,15 @@ func main() {
 	}
 	log := logger.GetLogger()
 
+	warnings, err := cfg.Validate()
+	if err != nil {
+		log.Fatal("config validation failed", zap.Error(err))
+	}
+	for _, w := range warnings {
+		log.Warn("config guardrail violated; set CONFIG_STRICT=true once resolved",
+			zap.String("violation", w), zap.String("app_env", cfg.App.Env))
+	}
+
 	if err := run(log, cfg); err != nil {
 		log.Fatal("service failed", zap.Error(err))
 	}
@@ -76,7 +85,7 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	}
 
 	// ── Redis ─────────────────────────────────────────────────────────────
-	redisClient, err := storage.NewRedisClient(cfg.Redis.Addr(), cfg.Redis.Password, cfg.Redis.DB)
+	redisClient, err := storage.NewRedisClient(cfg.Redis.Addr(), cfg.Redis.Password, cfg.Redis.DB, cfg.Redis.TLS)
 	if err != nil {
 		return fmt.Errorf("redis connection failed: %w", err)
 	}
@@ -90,16 +99,15 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	defer pgPool.Close()
 
 	// ── Data encryption (TOTP + webhook secrets at rest) ─────────────────
-	// Optional: without DATA_ENCRYPTION_KEY secrets stay plaintext. config.Load
-	// already refuses to start with CONFIG_STRICT=true in production.
+	// Optional: without DATA_ENCRYPTION_KEY secrets stay plaintext.
+	// Config.Validate has already logged a WARN for that, or refused to start
+	// with CONFIG_STRICT=true in production.
 	var secretBox *secretbox.Box
 	if len(cfg.Encryption.Key) > 0 {
 		secretBox, err = secretbox.New(cfg.Encryption.Key)
 		if err != nil {
 			return fmt.Errorf("data encryption init failed: %w", err)
 		}
-	} else {
-		log.Warn("DATA_ENCRYPTION_KEY is not set: TOTP secrets and webhook signing secrets are stored in plaintext")
 	}
 
 	// ── Repositories ─────────────────────────────────────────────────────
@@ -389,11 +397,17 @@ func run(log *zap.Logger, cfg *config.Config) error {
 		Addr:              fmt.Sprintf(":%d", cfg.App.PublicPort),
 		Handler:           publicRouter,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.App.ReadTimeout,
+		WriteTimeout:      cfg.App.WriteTimeout,
+		IdleTimeout:       cfg.App.IdleTimeout,
 	}
 	adminSrv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.App.AdminPort),
 		Handler:           adminRouter,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.App.ReadTimeout,
+		WriteTimeout:      cfg.App.WriteTimeout,
+		IdleTimeout:       cfg.App.IdleTimeout,
 	}
 
 	// Closers are released in order after HTTP drains: Redis first.
