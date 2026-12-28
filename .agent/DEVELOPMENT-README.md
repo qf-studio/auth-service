@@ -65,7 +65,7 @@
 - #540 (full `dpop.Validator`) is unblocked (#530 merged) and not labeled for Pilot yet. Since #591 `make test` needs no Docker, so the Pilot quality gate can run again; `make test-all` runs the container suites.
 - Dependabot: do not merge the golang 1.27 image bump (#585) while `go.mod` pins `toolchain go1.26.12`.
 - Ops (TASK-10, #568, Nelya): `ADMIN_API_TOKENS` (else `/admin/*` 503), `GRPC_CLIENT_TOKENS` then `GRPC_AUTH_MODE=enforce`, `REDIS_PASSWORD` + `REDIS_TLS`, `DATA_ENCRYPTION_KEY`, then `CONFIG_STRICT=true`. The template is `aws.yml` in the private deploy repository; a change there needs one approval from the other person.
-- Breaking for clients since v0.76.0: `POST /auth/mfa/disable` needs `{password, code}`; login 429 after repeated failures; email change inside the revert window → 409; OIDC code flow needs PKCE for all clients and `offline_access` for a refresh token; `go` minimum for `pkg/authclient` consumers is now 1.26.
+- Breaking for clients since v0.76.0: `POST /auth/mfa/disable` needs `{password, code}`; login 429 after repeated failures; email change inside the revert window → 409; OIDC code flow needs PKCE for all clients and `offline_access` for a refresh token; `go` minimum for `pkg/authclient` consumers is now 1.26; the `/admin/webhooks` routes are gone (#593, tables and `encrypt-secrets` stay).
 
 **Open issues (non-hardening)**:
 | # | Title | Notes |
@@ -147,7 +147,7 @@ auth-service/
 │   ├── token/             # JWT creation/validation, JWKS, refresh; aud via JWT_AUDIENCE; IssueIDToken
 │   ├── oauth/             # Social login (outbound PKCE helpers in pkce.go)
 │   ├── oidc/              # OIDC provider: Redis challenge/code stores, provider/consent/approval services
-│   ├── mfa/ rbac/ session/ audit/ dpop/ webhook/ email/ grpc/
+│   ├── mfa/ rbac/ session/ audit/ dpop/ email/ grpc/
 │   ├── middleware/ metrics/ health/ httpserver/ logger/ password/ hibp/
 │   ├── storage/           # PostgreSQL + Redis repositories
 │   └── testutil/          # Test containers, fixtures

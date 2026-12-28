@@ -161,7 +161,7 @@ Security practices:
 GH-531 stops keeping bearer-grade values in the database or Redis in a usable form:
 
 - **One-time tokens are digests.** Email verification, email change and email revert tokens (Postgres) and password-reset tokens (Redis key `pw_reset:sha256:<hex>`) are stored as `sha256:<hex>` digests and looked up by digest. No key is involved. Migration `000024` digests the pending Postgres tokens, so verification, email-change and revert links already mailed keep working. **Deploy impact:** run `/auth-migrate up` right after the last old task has stopped, as the AWS deploy workflow does (stack first, then migrate). Links mailed before the rollout fail between the start of the rollout and the migration (a few minutes), then work again; links mailed by the new release are already digests and the migration skips them. `scripts/deploy.sh` migrates first: there, a link that the old container mails between the migration and the restart stops working for good. Password-reset links issued before the deploy (30-minute lifetime) stop working; users request a new one. `/auth-migrate down` past `000024` clears the pending tokens, because an old release would accept a stored digest as the token itself; roll the schema back before the image for the same reason.
-- **TOTP secrets and webhook signing secrets are encrypted** with AES-256-GCM when `DATA_ENCRYPTION_KEY` is set (stored as `v1:<nonce>:<ciphertext>`, base64). Without the key they remain plaintext and startup logs a WARN. With `CONFIG_STRICT=true` and `APP_ENV=production`, a missing key fails startup.
+- **TOTP secrets are encrypted** with AES-256-GCM when `DATA_ENCRYPTION_KEY` is set (stored as `v1:<nonce>:<ciphertext>`, base64). Without the key they remain plaintext and startup logs a WARN. With `CONFIG_STRICT=true` and `APP_ENV=production`, a missing key fails startup. The webhook feature is removed (GH-593) but its tables remain: signing secrets in existing `webhooks` rows are encrypted only by `/auth-migrate encrypt-secrets` (step 3).
 
 Rollout:
 
@@ -172,9 +172,9 @@ Releases before GH-531 cannot read encrypted secrets, so the key must not be set
 3. Encrypt the remaining rows once by running `/auth-migrate encrypt-secrets` from the image with the same environment as the service, for example `docker compose -f deployments/docker-compose.<env>.yml run --rm --entrypoint /auth-migrate auth-service encrypt-secrets`. It needs `DATA_ENCRYPTION_KEY` and the same `DATABASE_URL` / `POSTGRES_*` variables as `up`. It is idempotent and safe on a live database.
 4. Set `CONFIG_STRICT=true` again if step 1 turned it off. If production was not strict before, turn it on once startup logs no `config guardrail violated` lines; production then refuses to start without the key.
 
-From step 2 on, do not roll back to a release before GH-531: TOTP login and webhook signatures break for every encrypted row.
+From step 2 on, do not roll back to a release before GH-531: TOTP login breaks for every encrypted row.
 
-Do not remove or change the key while encrypted rows exist: they cannot be decrypted without it, and the service returns an error for those users/webhooks rather than falling back. There is no key rotation yet (the `v1:` prefix leaves room for it).
+Do not remove or change the key while encrypted rows exist: they cannot be decrypted without it, and the service returns an error for those users rather than falling back. There is no key rotation yet (the `v1:` prefix leaves room for it).
 
 ### Phase 3: HashiCorp Vault (Upgrade Path)
 

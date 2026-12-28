@@ -14,7 +14,6 @@ import (
 	"github.com/qf-studio/auth-service/internal/health"
 	"github.com/qf-studio/auth-service/internal/metrics"
 	"github.com/qf-studio/auth-service/internal/middleware"
-	"github.com/qf-studio/auth-service/internal/webhook"
 )
 
 // adminValidator is the shared validator instance for admin request structs.
@@ -26,7 +25,6 @@ var adminValidator = newAdminValidator()
 func newAdminValidator() *validator.Validate {
 	v := validator.New()
 	_ = v.RegisterValidation("http_url_no_fragment", validateHTTPURLNoFragment)
-	_ = v.RegisterValidation("webhook_url", validateWebhookURL)
 	return v
 }
 
@@ -45,13 +43,6 @@ func validateHTTPURLNoFragment(fl validator.FieldLevel) bool {
 		return false
 	}
 	return true
-}
-
-// validateWebhookURL ensures the field is an https URL that does not target
-// localhost or a non-public IP literal (SSRF guard). Hostnames are re-checked
-// after DNS resolution by the webhook dispatcher.
-func validateWebhookURL(fl validator.FieldLevel) bool {
-	return webhook.ValidateTargetURL(fl.Field().String()) == nil
 }
 
 // AdminDeps holds infrastructure dependencies for the admin router.
@@ -162,22 +153,6 @@ func NewAdminRouter(svc *AdminServices, deps *AdminDeps) (*gin.Engine, error) {
 			apikeys.PATCH("/:id", keyH.Update)
 			apikeys.DELETE("/:id", keyH.Delete)
 			apikeys.POST("/:id/rotate", keyH.Rotate)
-		}
-	}
-
-	// Webhook management.
-	if svc.Webhooks != nil {
-		webhookH := NewAdminWebhookHandlers(svc.Webhooks)
-		webhooks := admin.Group("/webhooks")
-		{
-			webhooks.GET("", webhookH.List)
-			webhooks.GET("/:id", webhookH.Get)
-			webhooks.POST("", webhookH.Create)
-			webhooks.PATCH("/:id", webhookH.Update)
-			webhooks.DELETE("/:id", webhookH.Delete)
-			webhooks.GET("/:id/deliveries", webhookH.ListDeliveries)
-			webhooks.POST("/:id/deliveries/:delivery_id/retry", webhookH.RetryDelivery)
-			webhooks.POST("/:id/test", webhookH.Test)
 		}
 	}
 

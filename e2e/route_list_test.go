@@ -86,7 +86,7 @@ var publicGoldenRoutes = []routeCheck{
 
 // adminGoldenRoutes is every route NewAdminRouter (internal/api/admin_router.go)
 // registers given cmd/server/main.go's actual AdminServices wiring. Users,
-// Clients, Tokens, APIKeys, user-MFA, Webhooks, Consent, and ClientApproval
+// Clients, Tokens, APIKeys, user-MFA, Consent, and ClientApproval
 // are all wired there, so those groups mount. Brokers, SAML, and Tenants
 // are NOT wired (cmd/server/main.go sets adminBrokerSvc/adminSAMLSvc as
 // bare nil interface values with a "registered in a subsequent issue"
@@ -124,14 +124,6 @@ var adminGoldenRoutes = []routeCheck{
 	{http.MethodPatch, "/admin/apikeys/:id"},
 	{http.MethodDelete, "/admin/apikeys/:id"},
 	{http.MethodPost, "/admin/apikeys/:id/rotate"},
-	{http.MethodGet, "/admin/webhooks"},
-	{http.MethodGet, "/admin/webhooks/:id"},
-	{http.MethodPost, "/admin/webhooks"},
-	{http.MethodPatch, "/admin/webhooks/:id"},
-	{http.MethodDelete, "/admin/webhooks/:id"},
-	{http.MethodGet, "/admin/webhooks/:id/deliveries"},
-	{http.MethodPost, "/admin/webhooks/:id/deliveries/:delivery_id/retry"},
-	{http.MethodPost, "/admin/webhooks/:id/test"},
 	{http.MethodPost, "/admin/tokens/introspect"},
 	{http.MethodGet, "/admin/oauth/auth/requests/login"},
 	{http.MethodPut, "/admin/oauth/auth/requests/login"},

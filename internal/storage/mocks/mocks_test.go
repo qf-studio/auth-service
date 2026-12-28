@@ -16,8 +16,6 @@ func TestInterfaceCompliance(t *testing.T) {
 	var _ storage.OAuthAccountRepository = (*mocks.MockOAuthAccountRepository)(nil)
 	var _ storage.TenantRepository = (*mocks.MockTenantRepository)(nil)
 	var _ storage.MFARepository = (*mocks.MockMFARepository)(nil)
-	var _ storage.WebhookRepository = (*mocks.MockWebhookRepository)(nil)
-	var _ storage.WebhookDeliveryRepository = (*mocks.MockWebhookDeliveryRepository)(nil)
 	var _ storage.AuditReadRepository = (*mocks.MockAuditReadRepository)(nil)
 	var _ storage.RARRepository = (*mocks.MockRARRepository)(nil)
 	var _ storage.SAMLAccountRepository = (*mocks.MockSAMLAccountRepository)(nil)
