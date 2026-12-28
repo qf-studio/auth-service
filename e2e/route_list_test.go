@@ -3,6 +3,8 @@ package e2e
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,11 +25,15 @@ import (
 // through to gin's NoRoute handler and answers with this exact text.
 const ginDefault404Body = "404 page not found"
 
-// placeholderID substitutes for every path parameter in goldenRoutes below
-// (:id, :provider, :delivery_id, ...). It is never expected to resolve to a
+// placeholderID substitutes for every path parameter in the golden route
+// tables below (see routeParams). It is never expected to resolve to a
 // real resource — the point of this test is only that the route mounts,
 // not that the specific resource exists (see routeIsMounted).
 const placeholderID = "gh494-route-check"
+
+// routeParams is every path parameter the golden route tables below use.
+// TestRouteParams_MatchGoldenRoutes keeps it in step with them.
+var routeParams = []string{":id", ":provider"}
 
 // routeCheck is one (method, path) entry in the golden route table.
 type routeCheck struct {
@@ -132,6 +138,20 @@ var adminGoldenRoutes = []routeCheck{
 	{http.MethodPost, "/admin/clients/:id/approve"},
 }
 
+// removedAdminRoutes is every admin route GH-593 deleted with the webhook
+// feature. The golden tables above only catch a route that disappears; this
+// one catches a removed route that comes back.
+var removedAdminRoutes = []routeCheck{
+	{http.MethodGet, "/admin/webhooks"},
+	{http.MethodGet, "/admin/webhooks/:id"},
+	{http.MethodPost, "/admin/webhooks"},
+	{http.MethodPatch, "/admin/webhooks/:id"},
+	{http.MethodDelete, "/admin/webhooks/:id"},
+	{http.MethodGet, "/admin/webhooks/:id/deliveries"},
+	{http.MethodPost, "/admin/webhooks/:id/deliveries/" + placeholderID + "/retry"},
+	{http.MethodPost, "/admin/webhooks/:id/test"},
+}
+
 // TestGoldenRouteList_PublicRouter and TestGoldenRouteList_AdminRouter
 // (GH-494) black-box assert every entry in the golden route tables above
 // mounts on the real running SUT: a route disappearing (its whole group
@@ -153,6 +173,93 @@ func TestGoldenRouteList_AdminRouter(t *testing.T) {
 	assertRoutesMounted(t, suite.AdminBaseURL, adminGoldenRoutes)
 }
 
+// mutation pin: a webhook route is mounted on the admin router again -> this test fails
+func TestRemovedRoutes_AdminWebhooks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode (requires Docker)")
+	}
+
+	// suite.HTTPClient attaches a valid admin token. Prove that first, so the
+	// 404s below cannot come from a rejected credential.
+	resp, err := suite.HTTPClient.Get(suite.AdminBaseURL + "/admin/metrics")
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "admin token must be accepted")
+
+	var mounted []string
+	for _, rt := range removedAdminRoutes {
+		if routeIsMounted(t, suite.AdminBaseURL, rt) {
+			mounted = append(mounted, rt.method+" "+rt.path)
+		}
+	}
+	require.Empty(t, mounted, "removed routes answer again on %s (want gin NoRoute 404)", suite.AdminBaseURL)
+}
+
+// mutation pin: routeParams keeps a parameter no golden route uses (:delivery_id) -> this test fails
+func TestRouteParams_MatchGoldenRoutes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+
+	used := map[string]bool{}
+	for _, routes := range [][]routeCheck{publicGoldenRoutes, adminGoldenRoutes} {
+		for _, rt := range routes {
+			for _, segment := range strings.Split(rt.path, "/") {
+				if strings.HasPrefix(segment, ":") {
+					used[segment] = true
+				}
+			}
+		}
+	}
+
+	params := make([]string, 0, len(used))
+	for param := range used {
+		params = append(params, param)
+	}
+	require.ElementsMatch(t, params, routeParams, "routeParams must list exactly the parameters the golden routes use")
+}
+
+// mutation pin: DEVELOPMENT-README.md says webhook secrets are sealed on use -> this test fails
+func TestDocs_ReadmeWebhookSecretsNotSealedOnUse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+
+	require.NotContains(t, readAgentDoc(t, "DEVELOPMENT-README.md"), "webhook secrets are sealed on use",
+		"only `migrate encrypt-secrets` seals the webhooks table since GH-593")
+}
+
+// mutation pin: TASK-01, gh-493 or gh-497 describes the removed webhook code -> this test fails
+func TestDocs_E2EPlanHasNoWebhookMentions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+
+	for _, doc := range []string{"TASK-01-e2e-canary-strategy.md", "gh-493.md", "gh-497.md"} {
+		require.NotContains(t, strings.ToLower(readAgentDoc(t, "tasks", doc)), "webhook", doc)
+	}
+}
+
+// mutation pin: gh-499 lists the removed webhooks admin CRUD -> this test fails
+func TestDocs_GH499HasNoWebhookMentions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping e2e test in short mode")
+	}
+
+	require.NotContains(t, strings.ToLower(readAgentDoc(t, "tasks", "gh-499.md")), "webhook")
+}
+
+// readAgentDoc returns the content of a file under the repo's .agent directory.
+// The path is relative (go test runs in the package directory) because
+// repoRoot does not resolve in a -trimpath build.
+func readAgentDoc(t *testing.T, elem ...string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(append([]string{"..", ".agent"}, elem...)...))
+	require.NoError(t, err)
+	return string(raw)
+}
+
 // assertRoutesMounted fires every route in routes against baseURL and
 // collects every one that answers with gin's literal NoRoute body, failing
 // the test once with a single named diff listing all of them (rather than
@@ -162,25 +269,35 @@ func assertRoutesMounted(t *testing.T, baseURL string, routes []routeCheck) {
 
 	var unmounted []string
 	for _, rt := range routes {
-		path := strings.ReplaceAll(rt.path, ":id", placeholderID)
-		path = strings.ReplaceAll(path, ":provider", placeholderID)
-		path = strings.ReplaceAll(path, ":delivery_id", placeholderID)
-
-		req, err := http.NewRequest(rt.method, baseURL+path, http.NoBody)
-		require.NoError(t, err)
-
-		resp, err := suite.HTTPClient.Do(req)
-		require.NoError(t, err, "%s %s", rt.method, path)
-
-		body, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		require.NoError(t, err, "%s %s: read body", rt.method, path)
-
-		if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(body)) == ginDefault404Body {
+		if !routeIsMounted(t, baseURL, rt) {
 			unmounted = append(unmounted, rt.method+" "+rt.path)
 		}
 	}
 
 	require.Empty(t, unmounted, "routes not mounted on %s (gin NoRoute, not app-level 404):\n%s",
 		baseURL, strings.Join(unmounted, "\n"))
+}
+
+// routeIsMounted fires rt against baseURL, with every path parameter replaced
+// by placeholderID, and reports whether a registered route answered — that is,
+// anything other than gin's literal NoRoute 404 (see ginDefault404Body).
+func routeIsMounted(t *testing.T, baseURL string, rt routeCheck) bool {
+	t.Helper()
+
+	path := rt.path
+	for _, param := range routeParams {
+		path = strings.ReplaceAll(path, param, placeholderID)
+	}
+
+	req, err := http.NewRequest(rt.method, baseURL+path, http.NoBody)
+	require.NoError(t, err)
+
+	resp, err := suite.HTTPClient.Do(req)
+	require.NoError(t, err, "%s %s", rt.method, path)
+
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err, "%s %s: read body", rt.method, path)
+
+	return resp.StatusCode != http.StatusNotFound || strings.TrimSpace(string(body)) != ginDefault404Body
 }
