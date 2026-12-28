@@ -180,7 +180,33 @@ func TestWebhookRepository_SecretEncryptedAtRest(t *testing.T) {
 	listed, _, err := repo.List(ctx, domain.DefaultTenantID, 10, 0, false)
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
-	assert.Equal(t, "whsec_fake_secret", listed[0].SecretHash)
+	assert.Empty(t, listed[0].SecretHash, "List must not return the signing secret")
+}
+
+func TestWebhookRepository_ListSurvivesUnreadableSecret(t *testing.T) {
+	pool := testPool(t)
+	ensureWebhooksTable(t, pool)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	wh := &domain.Webhook{ //nolint:gosec // G101: obviously fake test secret
+		ID: uuid.New(), TenantID: domain.DefaultTenantID, URL: "https://example.test/hook",
+		SecretHash: "whsec_fake_secret", EventTypes: []string{"user.created"}, Active: true,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	_, err := storage.NewPostgresWebhookRepository(pool, testSecretBox(t)).Create(ctx, wh)
+	require.NoError(t, err)
+
+	// Without the key the secret cannot be read, but the row is still listed.
+	repo := storage.NewPostgresWebhookRepository(pool, nil)
+	listed, total, err := repo.List(ctx, domain.DefaultTenantID, 10, 0, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, listed, 1)
+	assert.Equal(t, wh.ID, listed[0].ID)
+
+	_, err = repo.FindByID(ctx, domain.DefaultTenantID, wh.ID)
+	assert.ErrorIs(t, err, secretbox.ErrKeyRequired)
 }
 
 func TestEncryptExistingSecrets(t *testing.T) {

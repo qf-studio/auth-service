@@ -81,7 +81,8 @@ type PostgresWebhookRepository struct {
 // box seals signing secrets at rest; a nil box stores them in plaintext (the
 // DATA_ENCRYPTION_KEY-unset behavior). The domain field is still named
 // SecretHash, but it holds the raw HMAC signing secret, which has to be
-// readable to sign deliveries; callers always see the decrypted value.
+// readable to sign deliveries; callers see the decrypted
+// value, except from List, which omits it.
 func NewPostgresWebhookRepository(pool *pgxpool.Pool, box *secretbox.Box) *PostgresWebhookRepository {
 	return &PostgresWebhookRepository{pool: pool, box: box}
 }
@@ -98,6 +99,7 @@ func (r *PostgresWebhookRepository) open(wh *domain.Webhook) error {
 }
 
 // List returns a paginated list of webhooks for a tenant, optionally filtered to active only.
+// SecretHash is left empty; use FindByID to get the signing secret.
 func (r *PostgresWebhookRepository) List(ctx context.Context, tenantID uuid.UUID, limit, offset int, activeOnly bool) ([]*domain.Webhook, int, error) {
 	whereClause := "WHERE tenant_id = $1"
 	args := []interface{}{tenantID}
@@ -130,9 +132,9 @@ func (r *PostgresWebhookRepository) List(ctx context.Context, tenantID uuid.UUID
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan webhook: %w", err)
 		}
-		if err := r.open(wh); err != nil {
-			return nil, 0, err
-		}
+		// Listing needs no signing secret, and decrypting here would let one
+		// unreadable row hide every webhook from the operator.
+		wh.SecretHash = ""
 		webhooks = append(webhooks, wh)
 	}
 	if err := rows.Err(); err != nil {
