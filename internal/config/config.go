@@ -117,11 +117,19 @@ type MFAConfig struct {
 	BackupCodeCount int    // MFA_BACKUP_CODE_COUNT: number of backup codes to generate
 }
 
+// DPoP ath-claim modes (DPOP_ATH_MODE).
+const (
+	DPoPATHWarn    = "warn"
+	DPoPATHEnforce = "enforce"
+)
+
 // DPoPConfig holds DPoP (Demonstrating Proof-of-Possession) settings.
 type DPoPConfig struct {
-	Enabled   bool          // DPOP_ENABLED: whether DPoP proof binding is active
-	NonceTTL  time.Duration // DPOP_NONCE_TTL: lifetime of server-issued nonces
-	JTIWindow time.Duration // DPOP_JTI_WINDOW: replay window for proof JTI deduplication
+	Enabled       bool          // DPOP_ENABLED: whether DPoP proof binding is active
+	NonceTTL      time.Duration // DPOP_NONCE_TTL: lifetime of server-issued nonces
+	JTIWindow     time.Duration // DPOP_JTI_WINDOW: replay window for proof JTIs; raised to the accepted iat window when shorter
+	NonceRequired bool          // DPOP_NONCE_REQUIRED: whether every proof must carry a server-issued nonce
+	ATHMode       string        // DPOP_ATH_MODE: "warn" (default) or "enforce" for a missing or wrong ath claim
 }
 
 // HIBPConfig holds HaveIBeenPwned Pwned Passwords API settings.
@@ -889,10 +897,24 @@ func loadDPoP(l *loader) (DPoPConfig, error) {
 		return DPoPConfig{}, fmt.Errorf("DPOP_JTI_WINDOW: %w", err)
 	}
 
+	nonceRequired, err := l.optBool("DPOP_NONCE_REQUIRED", false)
+	if err != nil {
+		return DPoPConfig{}, err
+	}
+
+	athMode := strings.ToLower(l.optStr("DPOP_ATH_MODE", DPoPATHWarn))
+	switch athMode {
+	case DPoPATHWarn, DPoPATHEnforce:
+	default:
+		return DPoPConfig{}, fmt.Errorf("DPOP_ATH_MODE: unsupported value %q (must be warn or enforce)", athMode)
+	}
+
 	return DPoPConfig{
-		Enabled:   enabled,
-		NonceTTL:  nonceTTL,
-		JTIWindow: jtiWindow,
+		Enabled:       enabled,
+		NonceTTL:      nonceTTL,
+		JTIWindow:     jtiWindow,
+		NonceRequired: nonceRequired,
+		ATHMode:       athMode,
 	}, nil
 }
 

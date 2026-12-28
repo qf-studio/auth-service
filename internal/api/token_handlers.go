@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,6 +34,10 @@ func (h *TokenHandlers) Token(c *gin.Context) {
 
 	// Extract DPoP proof if present.
 	jktThumbprint, err := h.extractDPoPThumbprint(c)
+	if errors.Is(err, domain.ErrUseDPoPNonce) {
+		middleware.RespondUseDPoPNonce(c, h.dpop)
+		return
+	}
 	if err != nil {
 		domain.RespondWithError(c, http.StatusBadRequest, domain.CodeBadRequest,
 			fmt.Sprintf("invalid DPoP proof: %s", err))

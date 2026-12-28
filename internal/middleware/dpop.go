@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,21 +12,19 @@ import (
 	"github.com/qf-studio/auth-service/internal/domain"
 )
 
+// DPoPNonceIssuer issues server nonces for DPoP proofs.
+type DPoPNonceIssuer interface {
+	IssueNonce(ctx context.Context) (string, error)
+}
+
 // DPoPProofValidator defines the proof validation operations required by DPoPMiddleware.
 type DPoPProofValidator interface {
+	DPoPNonceIssuer
 	Enabled() bool
-	ValidateProof(ctx context.Context, proofJWT, httpMethod, httpURI string) (jktThumbprint string, err error)
-}
-
-// dpopProofValidator adapts the DPoP service to the DPoPProofValidator interface.
-type dpopProofValidator struct {
-	enabled       bool
-	validateProof func(ctx context.Context, proofJWT, httpMethod, httpURI string) (string, error)
-}
-
-func (v *dpopProofValidator) Enabled() bool { return v.enabled }
-func (v *dpopProofValidator) ValidateProof(ctx context.Context, proofJWT, httpMethod, httpURI string) (string, error) {
-	return v.validateProof(ctx, proofJWT, httpMethod, httpURI)
+	// ValidateProof validates the proof for the current request. accessToken is
+	// the token exactly as presented (with its qf_at_ prefix), for the ath check.
+	// It returns domain.ErrUseDPoPNonce when the proof needs a server nonce.
+	ValidateProof(ctx context.Context, proofJWT, httpMethod, httpURI, accessToken string) (jktThumbprint string, err error)
 }
 
 // DPoPMiddleware returns a Gin middleware that enforces DPoP proof-of-possession
@@ -33,8 +32,9 @@ func (v *dpopProofValidator) ValidateProof(ctx context.Context, proofJWT, httpMe
 //
 //  1. Reads the claims set by AuthMiddleware
 //  2. If the token has a cnf.jkt claim (DPoP-bound), requires a valid DPoP proof
-//  3. Validates the proof's JWK thumbprint matches the token's cnf.jkt
-//  4. Non-bound tokens (no cnf.jkt) pass through without DPoP check
+//  3. Answers with a DPoP-Nonce challenge when the proof needs a server nonce
+//  4. Validates the proof's JWK thumbprint matches the token's cnf.jkt
+//  5. Non-bound tokens (no cnf.jkt) pass through without DPoP check
 //
 // trustedProxyCIDRs controls when X-Forwarded-Proto is honored while
 // reconstructing the request URI for htu matching (see RequestURI); pass nil
@@ -69,7 +69,11 @@ func DPoPMiddleware(validator DPoPProofValidator, trustedProxyCIDRs []*net.IPNet
 		}
 
 		httpURI := RequestURI(c, trustedProxyCIDRs)
-		thumbprint, validateErr := validator.ValidateProof(c.Request.Context(), proofJWT, c.Request.Method, httpURI)
+		thumbprint, validateErr := validator.ValidateProof(c.Request.Context(), proofJWT, c.Request.Method, httpURI, extractBearer(c))
+		if errors.Is(validateErr, domain.ErrUseDPoPNonce) {
+			RespondUseDPoPNonce(c, validator)
+			return
+		}
 		if validateErr != nil {
 			domain.RespondWithError(c, http.StatusUnauthorized, domain.CodeUnauthorized,
 				fmt.Sprintf("invalid DPoP proof: %s", validateErr))
@@ -85,6 +89,25 @@ func DPoPMiddleware(validator DPoPProofValidator, trustedProxyCIDRs []*net.IPNet
 
 		c.Next()
 	}
+}
+
+// RespondUseDPoPNonce rejects a request whose DPoP proof lacks a valid server
+// nonce: 401 use_dpop_nonce with a fresh nonce in the DPoP-Nonce header, which
+// the client puts into its next proof (RFC 9449 §8 and §9).
+func RespondUseDPoPNonce(c *gin.Context, issuer DPoPNonceIssuer) {
+	nonce, err := issuer.IssueNonce(c.Request.Context())
+	if err != nil {
+		domain.RespondWithError(c, http.StatusInternalServerError, domain.CodeInternalError,
+			"failed to issue DPoP nonce")
+		return
+	}
+
+	c.Header("DPoP-Nonce", nonce)
+	c.Header("WWW-Authenticate",
+		`DPoP error="use_dpop_nonce", error_description="DPoP proof requires a server nonce"`)
+	// RFC 9449 clients read the error code from the "error" field, so it carries
+	// the code instead of a message.
+	domain.RespondWithError(c, http.StatusUnauthorized, domain.CodeUseDPoPNonce, domain.CodeUseDPoPNonce)
 }
 
 // RequestURI reconstructs the externally-visible scheme, host, and path for

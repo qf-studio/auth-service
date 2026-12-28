@@ -188,13 +188,18 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	sessionSvc := session.NewService(sessionStore)
 
 	// ── DPoP ─────────────────────────────────────────────────────────────
-	dpopSvc := dpop.NewService(cfg.DPoP, redisClient, log)
 	var dpopAPISvc api.DPoPService
+	var dpopMW gin.HandlerFunc
 	if cfg.DPoP.Enabled {
-		dpopAPISvc = dpop.NewAPIAdapter(dpopSvc)
+		dpopCfg := dpop.NewConfig(cfg.DPoP)
+		dpopValidator := dpop.NewValidator(dpopCfg, redisClient, log)
+		dpopAPISvc = dpop.NewAPIAdapter(dpopValidator)
+		dpopMW = middleware.DPoPMiddleware(dpop.NewMiddlewareValidator(dpopValidator), cfg.Proxy.TrustedCIDRs)
 		log.Info("DPoP proof-of-possession enabled",
 			zap.Duration("nonce_ttl", cfg.DPoP.NonceTTL),
-			zap.Duration("jti_window", cfg.DPoP.JTIWindow),
+			zap.Duration("jti_window", dpopCfg.JTIRetention()),
+			zap.Bool("nonce_required", cfg.DPoP.NonceRequired),
+			zap.String("ath_mode", cfg.DPoP.ATHMode),
 		)
 	}
 
@@ -299,11 +304,6 @@ func run(log *zap.Logger, cfg *config.Config) error {
 
 	// ── Middleware ─────────────────────────────────────────────────────────
 	rateLimiter := middleware.NewRateLimiter(cfg.Rate)
-
-	var dpopMW gin.HandlerFunc
-	if cfg.DPoP.Enabled {
-		dpopMW = middleware.DPoPMiddleware(dpop.NewMiddlewareValidator(dpopSvc), cfg.Proxy.TrustedCIDRs)
-	}
 
 	mw := &api.MiddlewareStack{
 		CORS:            middleware.CORS(cfg.CORS),

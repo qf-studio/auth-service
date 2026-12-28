@@ -249,7 +249,9 @@ All configuration is via environment variables. See [`internal/config/config.go`
 | `HIBP_API_URL` | _(empty)_ | Pwned Passwords range-endpoint base URL override; empty uses the real `api.pwnedpasswords.com` API (used to redirect at a fake server in tests). The request timeout is fixed at 3 s and not configurable; the check fails open on errors |
 | `DPOP_ENABLED` | `false` | Enable DPoP proof binding |
 | `DPOP_NONCE_TTL` | `5m` | DPoP nonce lifetime |
-| `DPOP_JTI_WINDOW` | `1m` | DPoP replay window |
+| `DPOP_JTI_WINDOW` | `1m` | How long proof `jti` values are remembered. Values below the accepted `iat` window (5m max age + 60s clock skew) are raised to it |
+| `DPOP_NONCE_REQUIRED` | `false` | Require a one-shot server nonce in every DPoP proof; a proof without one gets `401 use_dpop_nonce` and a `DPoP-Nonce` header. See [DPoP](deployments/README.md#dpop) |
+| `DPOP_ATH_MODE` | `warn` | Missing or wrong `ath` claim on a protected endpoint: `warn` (log and allow) or `enforce` (reject) |
 | `MFA_ISSUER` | `QuantFlow Studio` | TOTP issuer name |
 | `MFA_DIGITS` | `6` | TOTP digits (6 or 8) |
 | `MFA_PERIOD` | `30` | TOTP period in seconds |
