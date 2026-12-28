@@ -39,7 +39,6 @@ import (
 	"github.com/qf-studio/auth-service/internal/session"
 	"github.com/qf-studio/auth-service/internal/storage"
 	"github.com/qf-studio/auth-service/internal/token"
-	"github.com/qf-studio/auth-service/internal/webhook"
 )
 
 func main() {
@@ -98,7 +97,7 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	}
 	defer pgPool.Close()
 
-	// ── Data encryption (TOTP + webhook secrets at rest) ─────────────────
+	// ── Data encryption (TOTP secrets at rest) ───────────────────────────
 	// Optional: without DATA_ENCRYPTION_KEY secrets stay plaintext.
 	// Config.Validate has already logged a WARN for that, or refused to start
 	// with CONFIG_STRICT=true in production.
@@ -286,13 +285,6 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	adminUserRepo := storage.NewPostgresAdminUserRepository(pgPool)
 	apiKeyRepo := storage.NewPostgresAPIKeyRepository(pgPool)
 
-	// ── Webhook repositories ─────────────────────────────────────────────
-	webhookRepo := storage.NewPostgresWebhookRepository(pgPool, secretBox)
-	webhookDeliveryRepo := storage.NewPostgresWebhookDeliveryRepository(pgPool)
-
-	// ── Webhook dispatcher ───────────────────────────────────────────────
-	webhookDispatcher := webhook.NewDispatcher(webhookRepo, webhookDeliveryRepo, log)
-
 	// ── Admin services ────────────────────────────────────────────────────
 	adminUserSvc := admin.NewUserService(adminUserRepo, hasher, log, auditSvc)
 	adminUserSvc.SetBreachChecker(hibpClient)
@@ -300,7 +292,6 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	adminClientSvc := admin.NewClientService(clientRepo, hasher, log, auditSvc)
 	adminTokenSvc := admin.NewTokenService(tokenSvc, sessionTokenRepo, "auth-service", log, auditSvc)
 	adminAPIKeySvc := admin.NewAPIKeyService(apiKeyRepo, log, auditSvc)
-	adminWebhookSvc := admin.NewWebhookService(webhookRepo, webhookDeliveryRepo, webhookDispatcher, log, auditSvc)
 
 	// ── Middleware ─────────────────────────────────────────────────────────
 	rateLimiter := middleware.NewRateLimiter(cfg.Rate)
@@ -337,7 +328,6 @@ func run(log *zap.Logger, cfg *config.Config) error {
 		MFA:            mfaSvc,
 		Consent:        consentSvc,
 		ClientApproval: clientApprovalSvc,
-		Webhooks:       adminWebhookSvc,
 		Brokers:        adminBrokerSvc,
 		SAML:           adminSAMLSvc,
 	}
@@ -414,7 +404,6 @@ func run(log *zap.Logger, cfg *config.Config) error {
 	// Decision: Redis is listed before any future DB closer so that
 	// token-revocation lookups during drain can still reach the cache.
 	closers := []httpserver.Closer{
-		webhookDispatcher,
 		auditSvc,
 		&redisCloser{client: redisClient},
 	}

@@ -121,46 +121,7 @@ Missing or wrong credentials return `401`; `/health` stays unauthenticated.
 - **Deploy order:** add `ADMIN_API_TOKENS` to the task definition / env file
   *before* deploying this release, and give existing admin callers the token
   first — otherwise their calls start failing with `503`.
-
-## Webhooks
-
-Admin-registered webhooks (`/admin/webhooks`) deliver audit events as signed
-HTTPS POSTs.
-
-**Target restrictions.** Webhook URLs must use `https`, must not embed
-credentials, and must not point at `localhost` or an IP literal in a loopback,
-private (RFC 1918), link-local (incl. `169.254.0.0/16`), CGNAT
-(`100.64.0.0/10`), unique-local IPv6 or other reserved range. The same ranges
-are refused again when the dispatcher connects, *after* DNS resolution, so a
-hostname that resolves (or later rebinds) to an internal address is rejected.
-Redirects are never followed: a `3xx` answer is recorded as the delivery
-status code. Delivery timeout is 5 s.
-
-**Response data.** The target's response body is not read or stored; deliveries
-record only the status code (`response_body` is no longer returned by
-`GET /admin/webhooks/:id/deliveries`).
-
-**Verifying signatures.** Each request carries:
-
-| Header | Value |
-|--------|-------|
-| `X-Webhook-Timestamp` | Unix time (seconds) at which the request was signed |
-| `X-Signature-256` | `sha256=` + hex `HMAC-SHA256(secret, timestamp + "." + raw_body)` |
-| `X-Webhook-Event` / `X-Webhook-Delivery` | Event type / delivery ID |
-
-Receivers should recompute the HMAC over the timestamp header, a literal `.`
-and the raw request body, compare in constant time, and reject requests whose
-timestamp is outside a tolerance (e.g. 5 minutes) to prevent replay:
-
-```go
-mac := hmac.New(sha256.New, []byte(secret))
-mac.Write([]byte(ts + "."))
-mac.Write(rawBody)
-ok := hmac.Equal([]byte("sha256="+hex.EncodeToString(mac.Sum(nil))), []byte(sigHeader))
-```
-
-> **Breaking change:** signatures previously covered the body only. Receivers
-> must be updated to include the timestamp. No new configuration is required.
+- **Breaking change (GH-593):** the `/admin/webhooks` routes are gone (`404`); no service event was ever sent to a registered webhook.
 
 ## Architecture
 
@@ -209,7 +170,7 @@ All configuration is via environment variables. See [`internal/config/config.go`
 | `GRPC_PORT` | `4002` | gRPC port |
 | `GRPC_AUTH_MODE` | `warn` | gRPC caller authentication: `off`, `warn` (allow, log a rate-limited WARN per method for unauthenticated calls) or `enforce` (reject with `Unauthenticated`). The gRPC health service is always allowed. See [gRPC Caller Authentication](deployments/README.md#grpc-caller-authentication) for the rollout order |
 | `GRPC_CLIENT_TOKENS` | _(empty)_ | Comma-separated bearer service tokens accepted on the gRPC port, each at least 32 bytes; at least one is required when `GRPC_AUTH_MODE=enforce`. Clients send `authorization: Bearer <token>` (`authclient.WithServiceToken`) |
-| `DATA_ENCRYPTION_KEY` | _(empty)_ | 32-byte key, base64 (`./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64`). Encrypts TOTP secrets and webhook signing secrets at rest with AES-256-GCM (`v1:<nonce>:<ciphertext>`). When unset they stay plaintext and startup logs a WARN. A set but malformed key fails startup. Losing or changing the key makes encrypted secrets unreadable (users must re-enrol MFA), so back it up. After first setting it, run `migrate encrypt-secrets` once to encrypt existing rows (see [deployments/README.md](deployments/README.md#data-at-rest-encryption)) |
+| `DATA_ENCRYPTION_KEY` | _(empty)_ | 32-byte key, base64 (`./scripts/generate-secret.sh --name DATA_ENCRYPTION_KEY --bytes 32 --format base64`). Encrypts TOTP secrets at rest with AES-256-GCM (`v1:<nonce>:<ciphertext>`). When unset they stay plaintext and startup logs a WARN. A set but malformed key fails startup. Losing or changing the key makes encrypted secrets unreadable (users must re-enrol MFA), so back it up. After first setting it, run `migrate encrypt-secrets` once to encrypt existing rows, including signing secrets left in the `webhooks` table (see [deployments/README.md](deployments/README.md#data-at-rest-encryption)) |
 | `LOG_LEVEL` | `info` | Log level |
 | `CONFIG_STRICT` | `false` | Production guardrails, checked at startup. With `APP_ENV=production` the service expects `POSTGRES_SSLMODE` ∈ {`require`,`verify-ca`,`verify-full`}, `REDIS_PASSWORD` set, `REDIS_TLS=true`, `PASSWORD_PEPPER` and every `SYSTEM_SECRETS` entry ≥ 32 bytes and not starting with `change-me`/`change_me`, `EMAIL_ENABLED=true`, and `DATA_ENCRYPTION_KEY` set. `false` logs one `WARN` per violated rule; `true` refuses to start. Other `APP_ENV` values only ever warn. Flip to `true` once the WARN lines are gone |
 | `HTTP_READ_TIMEOUT` | `15s` | Public/admin HTTP server `ReadTimeout` (whole request including body) |
@@ -341,7 +302,7 @@ go build -o bin/auth-service cmd/server/main.go
 
 - **Phase 1 — MVP**: Core auth, tokens, RBAC, middleware, storage
 - **Phase 2 — Production**: MFA, WebAuthn, DPoP, social login, gRPC, OIDC provider, audit logging
-- **Phase 3 — Enterprise**: Multi-tenancy, SAML SSO, webhooks, GDPR, agent credential broker
+- **Phase 3 — Enterprise**: Multi-tenancy, SAML SSO, GDPR, agent credential broker
 
 ## Built with Pilot
 

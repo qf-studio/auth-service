@@ -1,9 +1,9 @@
 // Package mocks provides fake external-service HTTP servers for the e2e
-// suite: a HaveIBeenPwned range-endpoint stand-in, an email delivery sink,
-// and a webhook receiver. Each wraps an httptest.Server so the real SUT
-// container can reach it over the network (via testcontainers host-port
-// access) exactly as it would reach the real external service, while the
-// test process retains an in-memory handle for assertions.
+// suite: a HaveIBeenPwned range-endpoint stand-in and an email delivery sink.
+// Each wraps an httptest.Server so the real SUT container can reach it over
+// the network (via testcontainers host-port access) exactly as it would reach
+// the real external service, while the test process retains an in-memory handle
+// for assertions.
 package mocks
 
 import (
