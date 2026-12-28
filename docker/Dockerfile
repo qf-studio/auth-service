@@ -3,7 +3,7 @@
 # Stage 2: Minimal Alpine runtime
 
 # ---------- builder ----------
-FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
