@@ -19,7 +19,7 @@ Three layers, delivered in order. Each layer catches a failure class the previou
 - **testcontainers-go** (postgres + redis modules, already in go.mod); SUT booted as `GenericContainer` from the locally built image — exercises `docker/Dockerfile`, `/auth-migrate`, env wiring, all 3 ports
 - **stdlib net/http + testify** for HTTP assertions (no httpexpect — keep deps lean)
 - **`pkg/authclient`** for gRPC assertions (dogfoods the SDK; consumer-breaking changes fail E2E)
-- **Fake externals** modeled on `pilot/e2e/mocks/github.go` (`httptest.NewServer` + stateful map + assertion hooks): `HIBPMock`, `WebhookReceiverMock`, `EmailSinkMock`; later an OIDC login-UI stub
+- **Fake externals** modeled on `pilot/e2e/mocks/github.go` (`httptest.NewServer` + stateful map + assertion hooks): `HIBPMock`, `EmailSinkMock`; later an OIDC login-UI stub
 - **Fake secrets** as obviously-fake constants (pilot `internal/testutil/tokens.go` convention — avoids push-protection false positives)
 - **Gating**: `testing.Short()` everywhere — ONE mechanism, no build tags. Also retrofit the existing `internal/oidc` testcontainers tests with the same guard (fixes the known no-skip-on-missing-Docker nit)
 
